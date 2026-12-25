@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Ember</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --back: light-dark(#fbfaf8, #1b1a19); --text: light-dark(#23211f, #ebe8e4);
+    --soft: light-dark(#6b6661, #a39d96); --line: light-dark(#dedad4, #3a3734);
+    --mine: light-dark(#f0ebe4, #2a2826); --accent: light-dark(#b4410e, #f08a55);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column;
+         background: var(--back); color: var(--text); font: 16px/1.55 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center;
+           padding: 10px 20px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  header button { margin-left: auto; }
+  label { display: flex; gap: 6px; align-items: center; }
+  select, button, textarea { font: inherit; color: inherit; background: var(--back);
+                             border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  main { flex: 1; overflow-y: auto; padding: 20px; }
+  main > *, form { max-width: 780px; margin: 0 auto; }
+  .user { background: var(--mine); border-radius: 8px; padding: 10px 14px; margin-top: 24px; }
+  .user, .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .assistant { margin-top: 14px; }
+  pre { white-space: pre; overflow-x: auto; background: var(--mine); border-radius: 6px;
+        padding: 10px 12px; margin: 8px 0; font: 13.5px/1.5 ui-monospace, Menlo, monospace; }
+  details { color: var(--soft); font-size: 14px; margin-bottom: 8px; }
+  .note { color: var(--soft); font-size: 13px; margin-top: 6px; }
+  .error { color: var(--accent); }
+  form { width: 100%; display: flex; gap: 10px; align-items: end; padding: 12px 20px 18px; }
+  textarea { flex: 1; resize: none; height: 72px; padding: 10px 12px; }
+  #send { background: var(--accent); color: var(--back); border-color: var(--accent); padding: 10px 18px; }
+</style>
+<header>
+  <label>Model <select id="model"></select></label>
+  <label><input type="checkbox" id="think"> Think first</label>
+  <label>Temperature <input type="range" id="temperature" min="0" max="1.5" step="0.1" value="0.7">
+    <output id="shown">0.7</output></label>
+  <button id="new" type="button">New chat</button>
+</header>
+<main id="chat" aria-live="polite"></main>
+<form id="form">
+  <textarea id="box" placeholder="Message (Enter sends, Shift+Enter adds a line)" aria-label="Message" autofocus></textarea>
+  <button id="send">Send</button>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+const make = (parent, tag, name, text = "") => {
+  const node = document.createElement(tag);
+  node.className = name;
+  node.textContent = text;
+  return parent.appendChild(node);
+};
+let messages = JSON.parse(localStorage.getItem("messages") || "[]");
+let stop = null;
+
+// Ember sends thoughts inside the text, llama.cpp sends them apart.
+function split(reply) {
+  const match = reply.text.match(/^\s*<think>([\s\S]*?)(?:<\/think>\s*([\s\S]*))?$/);
+  return match ? { thought: match[1].trim(), text: match[2] || "" } : reply;
+}
+
+// Everything goes in as text, so nothing a model writes can run in the page.
+function draw(node, reply) {
+  const { thought, text } = split(reply);
+  const open = node.querySelector("details")?.open;
+  node.replaceChildren();
+  if (thought) {
+    const details = make(node, "details", "");
+    make(details, "summary", "", text ? "Thoughts" : "Thinking");
+    make(details, "div", "text", thought);
+    details.open = open ?? false;
+  }
+  text.split(/^ *```.*\n?/m).forEach((part, i) => {
+    if (part.trim()) make(node, i % 2 ? "pre" : "div", i % 2 ? "" : "text", part.replace(/^\n+|\s+$/g, ""));
+  });
+}
+
+function show(message) {
+  const node = make($("chat"), "div", message.role);
+  if (message.role === "user") node.textContent = message.content;
+  else draw(node, { text: message.content, thought: message.thought || "" });
+  if (message.note) make($("chat"), "div", "note", message.note);
+  return node;
+}
+
+function save() {
+  localStorage.setItem("messages", JSON.stringify(messages));
+}
+
+function describe(s, model) {
+  return `${model}: read ${s.new} tokens at ${s.prompt_speed.toFixed(0)}/s` +
+    (s.reused ? ` (${s.reused} more were cached)` : "") +
+    `, wrote ${s.made} at ${s.speed.toFixed(1)}/s. Context ${s.context} of ${s.capacity}.` +
+    (s.full ? " The context is full: start a new chat." : "");
+}
+
+async function send(text) {
+  const chat = $("chat"), model = $("model").value;
+  const question = { role: "user", content: text };
+  messages.push(question);
+  show(question);
+  const node = make(chat, "div", "assistant");
+  const note = make(chat, "div", "note", "Reading");
+  chat.scrollTop = chat.scrollHeight;
+  const reply = { text: "", thought: "" };
+  stop = new AbortController();
+  $("send").textContent = "Stop";
+  let error = "";
+  try {
+    const response = await fetch("/chat", {
+      method: "POST",
+      signal: stop.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        think: $("think").checked,
+        temperature: Number($("temperature").value),
+        messages: messages.map(({ role, content }) => ({ role, content })),
+      }),
+    });
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (rest + value).split("\n");
+      rest = lines.pop();
+      const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60;
+      for (const event of lines.map(line => JSON.parse(line))) {
+        if (event.status) note.textContent = event.status;
+        if (event.text) reply.text += event.text;
+        if (event.thought) reply.thought += event.thought;
+        if (event.text || event.thought) note.textContent = "Writing";
+        if (event.stats) note.textContent = describe(event.stats, model);
+        if (event.error) error = event.error;
+      }
+      draw(node, reply);
+      if (atEnd) chat.scrollTop = chat.scrollHeight;
+    }
+  } catch (problem) {
+    if (problem.name === "AbortError") note.textContent = "Stopped";
+    else error = "The local server does not answer. Is flight/start.sh still running?";
+  }
+  const { text: answer, thought } = split(reply);
+  if (error) {
+    note.textContent = error;
+    note.classList.add("error");
+  }
+  if (answer) messages.push({ role: "assistant", content: answer, thought, note: note.textContent });
+  else {
+    // A question with no answer would confuse the next turn, so it goes back.
+    messages.pop();
+    if (!$("box").value) $("box").value = text;
+  }
+  save();
+  stop = null;
+  $("send").textContent = "Send";
+}
+
+$("form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (stop) return stop.abort();
+  const text = $("box").value.trim();
+  if (!text || !$("model").value) return;
+  $("box").value = "";
+  send(text);
+});
+$("box").addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    if (!stop) $("form").requestSubmit();
+  }
+});
+$("new").addEventListener("click", () => {
+  if (stop) return;
+  messages = [];
+  save();
+  $("chat").replaceChildren();
+  $("box").focus();
+});
+$("temperature").addEventListener("input", () => $("shown").textContent = $("temperature").value);
+$("model").addEventListener("change", () => localStorage.setItem("model", $("model").value));
+
+messages.forEach(show);
+fetch("/models").then(response => response.json()).then(names => {
+  for (const name of names) make($("model"), "option", "", name);
+  const last = localStorage.getItem("model");
+  const first = names.find(name => name.startsWith("Qwen3-4B"));
+  $("model").value = names.includes(last) ? last : first || names[0];
+});
+</script>

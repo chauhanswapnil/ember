@@ -40,3 +40,7 @@ debug = "line-tables-only"
 # The numerical tests run a real forward pass, which is too slow unoptimised.
 [profile.test]
 opt-level = 3
+
+[[example]]
+name = "solution-lookup"
+path = "flight/solutions/lookup.rs"

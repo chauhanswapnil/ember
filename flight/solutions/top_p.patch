@@ -1,0 +1,63 @@
+--- a/examples/sampling/mod.rs
++++ b/examples/sampling/mod.rs
+@@ -8,6 +8,9 @@
+ pub struct Sampler {
+     /// 0 always takes the most likely token.
+     pub temperature: f32,
++    /// Only the likeliest tokens that together have this share of the probability
++    /// can be picked.
++    pub top_p: f32,
+     random: Random,
+ }
+ 
+@@ -15,6 +18,7 @@
+     pub fn new(temperature: f32, seed: u64) -> Self {
+         Sampler {
+             temperature,
++            top_p: 1.0,
+             random: Random(seed),
+         }
+     }
+@@ -30,10 +34,22 @@
+             order.select_nth_unstable_by(TOP_K, |a, b| logits[*b].total_cmp(&logits[*a]));
+             order.truncate(TOP_K);
+         }
+-        let weights: Vec<f32> = order
++        // Likeliest first, so that the tail can be cut off.
++        order.sort_by(|a, b| logits[*b].total_cmp(&logits[*a]));
++        let mut weights: Vec<f32> = order
+             .iter()
+             .map(|i| ((logits[*i] - logits[best]) / self.temperature).exp())
+             .collect();
++        let enough = self.top_p * weights.iter().sum::<f32>();
++        let mut total = 0.0;
++        let kept = weights.iter().take_while(|weight| {
++            let wanted = total < enough;
++            total += **weight;
++            wanted
++        });
++        let kept = kept.count().max(1);
++        weights.truncate(kept);
++
+         let mut left = self.random.next() * weights.iter().sum::<f32>();
+         for (i, weight) in order.iter().zip(&weights) {
+             left -= weight;
+--- a/examples/chat.rs
++++ b/examples/chat.rs
+@@ -3,7 +3,7 @@
+ //! cargo run --release --example chat -- --model models/Qwen3-4B-4bit --backend metal
+ //!
+ //! Options: --backend cpu|metal, --think on|off, --temperature T (0 is greedy),
+-//! --seed N, --context N, --system TEXT. Type /reset to forget everything, and
++//! --top-p P, --seed N, --context N, --system TEXT. Type /reset to forget everything, and
+ //! /quit or Ctrl-D to leave.
+ 
+ use std::collections::HashMap;
+@@ -60,6 +60,7 @@
+     let context: usize = number(options, "--context", 4096)?;
+     let temperature = number(options, "--temperature", 0.7)?;
+     let mut sampler = Sampler::new(temperature, number(options, "--seed", 1)?);
++    sampler.top_p = number(options, "--top-p", 1.0)?;
+ 
+     let tokenizer = Tokenizer::load(&directory.join("tokenizer.json"))?;
+     let stop_tokens = config::stop_tokens(&directory.join("generation_config.json"))?;
