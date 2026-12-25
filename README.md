@@ -4,9 +4,11 @@ Ember is an LLM inference engine for devices with little memory, written from
 scratch in Rust. It starts with Apple Silicon, and an M1 Mac mini with 8 GB sets
 the memory budget.
 
-It is at an early stage. Today it runs Qwen3-0.6B on the CPU, at full
-precision or with [4-bit weights](docs/quantisation.md), and [matches Hugging Face
-Transformers](docs/correctness.md). [The plan](docs/plan.md) says what comes next.
+It is at an early stage. Today it runs Qwen3 models on the CPU and on
+[Metal](docs/metal.md), at full precision or with [4-bit
+weights](docs/quantisation.md), and [matches Hugging Face
+Transformers](docs/correctness.md). [A long agent session](docs/session.md) shows
+where time and memory go and what comes next.
 
 ## Try it
 
@@ -23,6 +25,8 @@ Or with 4-bit weights, which take 384 MB:
 cargo run --release -- quantise --model models/Qwen3-0.6B \
     --calibration scripts/calibration.txt --out models/Qwen3-0.6B-4bit
 ```
+
+Add `--backend metal` to run on the GPU of a Mac.
 
 `scripts/baseline.sh` checks the output against the reference and measures speed
 and peak memory.

@@ -4,6 +4,12 @@ The first model is Qwen3-0.6B. Development happens on an M4 MacBook Pro with
 16 GB; the low-power target is an M1 Mac mini with 8 GB. The public API is
 deliberately not designed yet.
 
+All four steps are done on the M4, apart from everything that asks for the M1: that
+machine is in use for other work, so its figures are missing. Results:
+[correctness](correctness.md), [baseline](baseline.md),
+[quantisation](quantisation.md), [Metal](metal.md) and [the long
+session](session.md).
+
 ## 1. Correct on the CPU, then a baseline
 
 Load Qwen3-0.6B, tokenise and generate, with a KV cache, checked against Hugging
