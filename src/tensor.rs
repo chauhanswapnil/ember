@@ -97,6 +97,7 @@ pub fn cast_slice<T: Plain>(bytes: &[u8]) -> Result<&[T]> {
 ///
 /// The file's pages are clean, so the system can drop and reload them under
 /// memory pressure. Copying them to the heap would lose that.
+#[derive(Clone)]
 pub struct Mapped<T> {
     file: Arc<Mmap>,
     bytes: Range<usize>,
@@ -116,15 +117,22 @@ impl<T: Plain> Mapped<T> {
     pub fn values(&self) -> &[T] {
         cast_slice(&self.file[self.bytes.clone()]).expect("checked in Mapped::new")
     }
+
+    /// The whole file, and where in it the values start.
+    pub fn location(&self) -> (&Arc<Mmap>, usize) {
+        (&self.file, self.bytes.start)
+    }
 }
 
-/// A row-major weight matrix.
+/// A row-major weight matrix. Cloning it does not copy the weights.
+#[derive(Clone)]
 pub struct Matrix {
     rows: usize,
     cols: usize,
     weights: Weights,
 }
 
+#[derive(Clone)]
 pub enum Weights {
     Bf16(Mapped<Bf16>),
     Affine(Affine),
@@ -135,6 +143,7 @@ pub enum Weights {
 ///
 /// This is the layout that MLX uses, so either engine can read the other's
 /// files. Each byte holds two codes, the first in its low half.
+#[derive(Clone)]
 pub struct Affine {
     pub codes: Mapped<u8>,
     pub scales: Halves,
@@ -143,6 +152,7 @@ pub struct Affine {
 }
 
 /// 16-bit floats of either kind. MLX writes whichever the model was in.
+#[derive(Clone)]
 pub enum Halves {
     F16(Mapped<F16>),
     Bf16(Mapped<Bf16>),

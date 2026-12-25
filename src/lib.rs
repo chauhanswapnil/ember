@@ -3,11 +3,15 @@
 //! The library exists so that the command-line tool and the tests share code.
 //! Its interface is not designed yet and will change without notice.
 
+pub mod backend;
 pub mod bench;
 pub mod cache;
 pub mod config;
+pub mod cpu;
 pub mod error;
 pub mod memory;
+#[cfg(target_os = "macos")]
+pub mod metal;
 pub mod model;
 pub mod ops;
 pub mod perplexity;

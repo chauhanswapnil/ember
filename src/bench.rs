@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use crate::cache::{KvCache, Precision};
+use crate::backend::{Backend, Precision};
 use crate::error::{Result, bail};
 use crate::memory::{PeakMemory, peak_memory};
 use crate::model::{Logits, Model};
@@ -26,7 +26,7 @@ pub struct Measurements {
 
 /// Processes a prompt, then generates after it. The first pass is a warm-up
 /// that is not counted, because it also reads the weights from disk.
-pub fn run(model: &Model, options: &Options) -> Result<Measurements> {
+pub fn run<B: Backend>(model: &Model<B>, options: &Options) -> Result<Measurements> {
     let Options {
         prompt_tokens,
         new_tokens,
@@ -37,7 +37,7 @@ pub fn run(model: &Model, options: &Options) -> Result<Measurements> {
         bail!("prompt tokens, new tokens and runs must all be at least 1");
     }
     let prompt = arbitrary_tokens(prompt_tokens, model.config().vocab_size);
-    let mut cache = KvCache::new(model.config(), prompt_tokens + new_tokens, precision)?;
+    let mut cache = model.new_cache(prompt_tokens + new_tokens, precision)?;
     let mut prompt_speeds = Vec::new();
     let mut generation_speeds = Vec::new();
     for run in 0..=runs {

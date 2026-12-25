@@ -194,39 +194,31 @@ pub fn add(x: &mut [f32], y: &[f32]) {
     }
 }
 
-/// Rotary position embeddings for a run of consecutive positions.
-pub struct Rotation {
-    /// `(cos, sin)`, with `head_dim / 2` entries per position.
-    angles: Vec<(f32, f32)>,
-    half: usize,
+/// Rotary position embeddings for a run of consecutive positions: one row per
+/// position with a cosine and a sine for every pair of values in a head.
+///
+/// Works in f32 throughout, as the reference does. Rounding matters here: an
+/// angle is a position times a frequency, so a different rounding of the
+/// frequency grows with the position.
+pub fn rotation(theta: f32, head_dim: usize, first_position: usize, positions: usize) -> Vec<f32> {
+    let frequencies: Vec<f32> = (0..head_dim / 2)
+        .map(|i| 1.0 / theta.powf((2 * i) as f32 / head_dim as f32))
+        .collect();
+    (first_position..first_position + positions)
+        .flat_map(|position| frequencies.iter().map(move |f| position as f32 * f))
+        .flat_map(|angle| [angle.cos(), angle.sin()])
+        .collect()
 }
 
-impl Rotation {
-    /// Works in f32 throughout, as the reference does. Rounding matters here:
-    /// an angle is a position times a frequency, so a different rounding of the
-    /// frequency grows with the position.
-    pub fn new(theta: f32, head_dim: usize, first_position: usize, positions: usize) -> Self {
-        let half = head_dim / 2;
-        let frequencies: Vec<f32> = (0..half)
-            .map(|i| 1.0 / theta.powf((2 * i) as f32 / head_dim as f32))
-            .collect();
-        let angles = (first_position..first_position + positions)
-            .flat_map(|position| frequencies.iter().map(move |f| position as f32 * f))
-            .map(|angle| (angle.cos(), angle.sin()))
-            .collect();
-        Rotation { angles, half }
-    }
-
-    /// Rotates `x`, which holds one row of `heads * head_dim` per position.
-    pub fn apply(&self, x: &mut [f32], heads: usize) {
-        let head_dim = 2 * self.half;
-        let rows = x.chunks_exact_mut(heads * head_dim);
-        for (row, angles) in rows.zip(self.angles.chunks_exact(self.half)) {
-            for head in row.chunks_exact_mut(head_dim) {
-                let (a, b) = head.split_at_mut(self.half);
-                for ((a, b), (cos, sin)) in a.iter_mut().zip(b).zip(angles) {
-                    (*a, *b) = (*a * cos - *b * sin, *b * cos + *a * sin);
-                }
+/// Rotates every head of `x` by its token's row of [`rotation`].
+pub fn rotate(x: &mut [f32], rotation: &[f32], head_dim: usize) {
+    let tokens = rotation.len() / head_dim;
+    let rows = x.chunks_exact_mut(x.len() / tokens);
+    for (row, angles) in rows.zip(rotation.chunks_exact(head_dim)) {
+        for head in row.chunks_exact_mut(head_dim) {
+            let (a, b) = head.split_at_mut(head_dim / 2);
+            for ((a, b), [cos, sin]) in a.iter_mut().zip(b).zip(angles.as_chunks::<2>().0) {
+                (*a, *b) = (*a * cos - *b * sin, *b * cos + *a * sin);
             }
         }
     }
@@ -403,11 +395,11 @@ mod tests {
         let dim = 8;
         let original = noise(5 * dim, 4);
         let mut all = original.clone();
-        Rotation::new(1e4, dim, 0, 5).apply(&mut all, 1);
+        rotate(&mut all, &rotation(1e4, dim, 0, 5), dim);
         assert_eq!(all[..dim], original[..dim], "position 0 is not rotated");
 
         let mut later = original[3 * dim..].to_vec();
-        Rotation::new(1e4, dim, 3, 2).apply(&mut later, 1);
+        rotate(&mut later, &rotation(1e4, dim, 3, 2), dim);
         assert_eq!(later, all[3 * dim..]);
     }
 

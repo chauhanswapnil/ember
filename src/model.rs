@@ -1,17 +1,15 @@
-//! The Qwen3 model: what to compute, in terms of the kernels in [`crate::ops`].
+//! The Qwen3 model: what to compute, in terms of the operations of a [`Backend`].
 
 use std::path::Path;
 
-use crate::cache::{Cached, KvCache};
+use crate::backend::{Backend, CacheShape, Precision};
+use crate::cache::KvCache;
 use crate::config::Config;
+use crate::cpu::Cpu;
 use crate::error::{Result, bail};
-use crate::ops::{self, Rotation};
+use crate::ops::rotation;
 use crate::safetensors::SafeTensors;
 use crate::tensor::Matrix;
-
-/// Long inputs are processed this many tokens at a time, which bounds the size
-/// of temporary buffers. It has no effect on the result.
-const BATCH: usize = 128;
 
 /// Which positions to return logits for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,67 +32,44 @@ pub enum Input {
 /// Sees every matrix input as `(name, columns, rows of values)`.
 type Observer<'a> = dyn FnMut(Input, usize, &[f32]) + 'a;
 
-pub struct Model {
+pub struct Model<B: Backend = Cpu> {
+    backend: B,
     config: Config,
+    /// Rows are looked up on the CPU, whatever the backend.
     embeddings: Matrix,
-    layers: Vec<Layer>,
-    norm: Vec<f32>,
-    /// `None` if the embeddings are also the output matrix.
-    output: Option<Matrix>,
+    layers: Vec<Layer<B>>,
+    norm: B::Vector,
+    /// The embeddings again, if the model ties the two.
+    output: B::Matrix,
 }
 
-struct Layer {
-    attention_norm: Vec<f32>,
-    query: Matrix,
-    key: Matrix,
-    value: Matrix,
-    query_norm: Vec<f32>,
-    key_norm: Vec<f32>,
-    attention_output: Matrix,
-    mlp_norm: Vec<f32>,
-    gate: Matrix,
-    up: Matrix,
-    down: Matrix,
+struct Layer<B: Backend> {
+    attention_norm: B::Vector,
+    query: B::Matrix,
+    key: B::Matrix,
+    value: B::Matrix,
+    query_norm: B::Vector,
+    key_norm: B::Vector,
+    attention_output: B::Matrix,
+    mlp_norm: B::Vector,
+    gate: B::Matrix,
+    up: B::Matrix,
+    down: B::Matrix,
 }
 
 impl Model {
-    /// Loads `config.json` and `model.safetensors` from a directory.
+    /// Loads a model to run on the CPU.
     pub fn load(directory: &Path) -> Result<Self> {
-        let config = Config::load(&directory.join("config.json"))?;
-        let weights = SafeTensors::open(&directory.join("model.safetensors"))?;
-
-        let Config {
-            vocab_size,
-            hidden_size,
-            ..
-        } = config;
-        let matrix = |name| weights.matrix(name, vocab_size, hidden_size, config.quantised_group);
-        let layers = (0..config.layers)
-            .map(|i| Layer::load(&weights, &config, i))
-            .collect::<Result<_>>()?;
-        Ok(Model {
-            embeddings: matrix("model.embed_tokens")?,
-            layers,
-            norm: weights.vector("model.norm.weight", hidden_size)?,
-            output: match config.tied_embeddings {
-                true => None,
-                false => Some(matrix("lm_head")?),
-            },
-            config,
-        })
-    }
-
-    pub fn config(&self) -> &Config {
-        &self.config
+        Self::load_on(Cpu, directory)
     }
 
     /// Every weight matrix with its name in the checkpoint and its input.
     pub fn matrices(&self) -> Vec<(String, &Matrix, Input)> {
-        let mut all = vec![(
-            "model.embed_tokens".to_owned(),
-            &self.embeddings,
-            Input::Output,
-        )];
+        let output = match self.config.tied_embeddings {
+            true => "model.embed_tokens",
+            false => "lm_head",
+        };
+        let mut all = vec![(output.to_owned(), &self.output, Input::Output)];
         for (i, layer) in self.layers.iter().enumerate() {
             for (name, matrix, input) in [
                 ("self_attn.q_proj", &layer.query, Input::Attention(i)),
@@ -112,8 +87,10 @@ impl Model {
                 all.push((format!("model.layers.{i}.{name}"), matrix, input));
             }
         }
-        if let Some(output) = &self.output {
-            all.push(("lm_head".to_owned(), output, Input::Output));
+        if !self.config.tied_embeddings {
+            // These multiply nothing. The output's importance is the closest there is.
+            let name = "model.embed_tokens".to_owned();
+            all.push((name, &self.embeddings, Input::Output));
         }
         all
     }
@@ -133,11 +110,77 @@ impl Model {
         }
         all
     }
+}
+
+impl<B: Backend> Model<B> {
+    /// Loads `config.json` and `model.safetensors` from a directory.
+    pub fn load_on(backend: B, directory: &Path) -> Result<Self> {
+        let config = Config::load(&directory.join("config.json"))?;
+        let weights = SafeTensors::open(&directory.join("model.safetensors"))?;
+
+        let Config {
+            vocab_size,
+            hidden_size,
+            ..
+        } = config;
+        let matrix = |name| weights.matrix(name, vocab_size, hidden_size, config.quantised_group);
+        let embeddings = matrix("model.embed_tokens")?;
+        let output = match config.tied_embeddings {
+            true => embeddings.clone(),
+            false => matrix("lm_head")?,
+        };
+        let layers = (0..config.layers)
+            .map(|i| Layer::load(&backend, &weights, &config, i))
+            .collect::<Result<_>>()?;
+        Ok(Model {
+            embeddings,
+            layers,
+            norm: backend.vector(weights.vector("model.norm.weight", hidden_size)?)?,
+            output: backend.matrix(output)?,
+            config,
+            backend,
+        })
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// An empty cache with room for `capacity` positions.
+    pub fn new_cache(&self, capacity: usize, precision: Precision) -> Result<KvCache<B>> {
+        let config = &self.config;
+        if capacity > config.max_positions {
+            bail!(
+                "a context of {capacity} tokens is longer than the model's limit of {}",
+                config.max_positions
+            );
+        }
+        let shape = CacheShape {
+            kv_heads: config.kv_heads,
+            head_dim: config.head_dim,
+            capacity,
+        };
+        let layers = (0..config.layers).map(|_| self.backend.layer_cache(shape, precision));
+        Ok(KvCache {
+            layers: layers.collect::<Result<_>>()?,
+            capacity,
+            len: 0,
+        })
+    }
 
     /// Runs `tokens` after whatever is in the cache, adds them to it, and
     /// returns one row of `vocab_size` logits per requested position.
-    pub fn forward(&self, tokens: &[u32], cache: &mut KvCache, logits: Logits) -> Result<Vec<f32>> {
-        self.forward_in_batches(tokens, BATCH, cache, logits)
+    pub fn forward(
+        &self,
+        tokens: &[u32],
+        cache: &mut KvCache<B>,
+        logits: Logits,
+    ) -> Result<Vec<f32>> {
+        self.forward_in_batches(tokens, B::BATCH, cache, logits)
     }
 
     /// [`Model::forward`] with a chosen batch size, to check that the size
@@ -146,30 +189,30 @@ impl Model {
         &self,
         tokens: &[u32],
         batch: usize,
-        cache: &mut KvCache,
+        cache: &mut KvCache<B>,
         logits: Logits,
     ) -> Result<Vec<f32>> {
-        self.run(tokens, batch, cache, logits, &mut |_, _, _| {})
+        self.run(tokens, batch, cache, logits, None)
     }
 
     /// [`Model::forward`], showing every matrix input to `observer`.
     pub fn forward_observed(
         &self,
         tokens: &[u32],
-        cache: &mut KvCache,
+        cache: &mut KvCache<B>,
         logits: Logits,
         observer: &mut Observer,
     ) -> Result<Vec<f32>> {
-        self.run(tokens, BATCH, cache, logits, observer)
+        self.run(tokens, B::BATCH, cache, logits, Some(observer))
     }
 
     fn run(
         &self,
         tokens: &[u32],
         batch: usize,
-        cache: &mut KvCache,
+        cache: &mut KvCache<B>,
         logits: Logits,
-        observer: &mut Observer,
+        observer: Option<&mut Observer>,
     ) -> Result<Vec<f32>> {
         if tokens.is_empty() {
             bail!("there are no tokens to run");
@@ -189,54 +232,73 @@ impl Model {
             );
         }
 
-        let mut hidden = Vec::new();
-        for batch in tokens.chunks(batch) {
-            if logits == Logits::Last {
-                hidden.clear();
+        let mut pass = Pass {
+            backend: &self.backend,
+            config: &self.config,
+            observer,
+        };
+        let mut out = Vec::new();
+        let batches = tokens.len().div_ceil(batch);
+        for (i, tokens) in tokens.chunks(batch).enumerate() {
+            let hidden = self.hidden_states(&mut pass, tokens, cache)?;
+            if logits == Logits::All {
+                out.extend(self.logits(&mut pass, &hidden)?);
+            } else if i + 1 == batches {
+                let last = self.backend.last_row(hidden, self.config.hidden_size);
+                out = self.logits(&mut pass, &last)?;
             }
-            hidden.extend(self.hidden_states(batch, cache, observer));
         }
-        if logits == Logits::Last {
-            hidden.drain(..hidden.len() - self.config.hidden_size);
-        }
-        Ok(self.logits(hidden, observer))
+        Ok(out)
     }
 
     /// Runs every layer on one batch and advances the cache.
     fn hidden_states(
         &self,
+        pass: &mut Pass<B>,
         tokens: &[u32],
-        cache: &mut KvCache,
-        observer: &mut Observer,
-    ) -> Vec<f32> {
+        cache: &mut KvCache<B>,
+    ) -> Result<B::Tensor> {
         let config = &self.config;
         let mut x = vec![0.0; tokens.len() * config.hidden_size];
         for (token, x) in tokens.iter().zip(x.chunks_exact_mut(config.hidden_size)) {
             self.embeddings.read_row(*token as usize, x);
         }
-        let rotation = Rotation::new(
-            config.rope_theta,
-            config.head_dim,
-            cache.len(),
-            tokens.len(),
-        );
-        for (i, layer) in self.layers.iter().enumerate() {
-            layer.attend(config, i, &rotation, cache, &mut x, observer);
-            layer.feed_forward(config, i, &mut x, observer);
+        let mut x = self.backend.tensor(x, config.hidden_size)?;
+        let rotation = rotation(config.rope_theta, config.head_dim, cache.len, tokens.len());
+        let rotation = self.backend.tensor(rotation, config.head_dim)?;
+        for (i, (layer, cached)) in self.layers.iter().zip(&mut cache.layers).enumerate() {
+            x = layer.attend(pass, i, x, &rotation, cached, cache.len)?;
+            x = layer.feed_forward(pass, i, x)?;
         }
-        cache.advance(tokens.len());
-        x
+        cache.len += tokens.len();
+        Ok(x)
     }
 
-    fn logits(&self, mut x: Vec<f32>, observer: &mut Observer) -> Vec<f32> {
-        ops::rms_norm(&mut x, &self.norm, self.config.norm_eps);
-        observer(Input::Output, self.config.hidden_size, &x);
-        project(self.output.as_ref().unwrap_or(&self.embeddings), &x)
+    fn logits(&self, pass: &mut Pass<B>, x: &B::Tensor) -> Result<Vec<f32>> {
+        let x = self.backend.rms_norm(x, &self.norm, self.config.norm_eps)?;
+        pass.observe(Input::Output, self.config.hidden_size, &x)?;
+        self.backend.read(&self.backend.linear(&self.output, &x)?)
     }
 }
 
-impl Layer {
-    fn load(weights: &SafeTensors, config: &Config, index: usize) -> Result<Self> {
+/// What every layer needs during a forward pass.
+struct Pass<'a, 'o, B: Backend> {
+    backend: &'a B,
+    config: &'a Config,
+    observer: Option<&'a mut Observer<'o>>,
+}
+
+impl<B: Backend> Pass<'_, '_, B> {
+    fn observe(&mut self, input: Input, cols: usize, x: &B::Tensor) -> Result<()> {
+        if let Some(observer) = &mut self.observer {
+            observer(input, cols, &self.backend.read(x)?);
+        }
+        Ok(())
+    }
+}
+
+impl<B: Backend> Layer<B> {
+    fn load(backend: &B, weights: &SafeTensors, config: &Config, index: usize) -> Result<Self> {
         let hidden = config.hidden_size;
         let query = config.heads * config.head_dim;
         let key = config.kv_heads * config.head_dim;
@@ -244,10 +306,11 @@ impl Layer {
 
         let matrix = |name: &str, rows, cols| {
             let name = format!("model.layers.{index}.{name}");
-            weights.matrix(&name, rows, cols, config.quantised_group)
+            backend.matrix(weights.matrix(&name, rows, cols, config.quantised_group)?)
         };
-        let vector =
-            |name: &str, len| weights.vector(&format!("model.layers.{index}.{name}.weight"), len);
+        let vector = |name: &str, len| {
+            backend.vector(weights.vector(&format!("model.layers.{index}.{name}.weight"), len)?)
+        };
         Ok(Layer {
             attention_norm: vector("input_layernorm", hidden)?,
             query: matrix("self_attn.q_proj", query, hidden)?,
@@ -265,56 +328,37 @@ impl Layer {
 
     fn attend(
         &self,
-        config: &Config,
+        pass: &mut Pass<B>,
         index: usize,
-        rotation: &Rotation,
-        cache: &mut KvCache,
-        x: &mut [f32],
-        observer: &mut Observer,
-    ) {
-        let eps = config.norm_eps;
-        let mut h = x.to_vec();
-        ops::rms_norm(&mut h, &self.attention_norm, eps);
-        observer(Input::Attention(index), config.hidden_size, &h);
+        x: B::Tensor,
+        rotation: &B::Tensor,
+        cache: &mut B::LayerCache,
+        first_position: usize,
+    ) -> Result<B::Tensor> {
+        let (backend, config, eps) = (pass.backend, pass.config, pass.config.norm_eps);
+        let h = backend.rms_norm(&x, &self.attention_norm, eps)?;
+        pass.observe(Input::Attention(index), config.hidden_size, &h)?;
 
-        let mut queries = project(&self.query, &h);
-        ops::rms_norm(&mut queries, &self.query_norm, eps);
-        rotation.apply(&mut queries, config.heads);
-        let mut keys = project(&self.key, &h);
-        ops::rms_norm(&mut keys, &self.key_norm, eps);
-        rotation.apply(&mut keys, config.kv_heads);
-        let values = project(&self.value, &h);
+        let queries = backend.linear(&self.query, &h)?;
+        let queries = backend.prepare_heads(queries, &self.query_norm, eps, rotation)?;
+        let keys = backend.linear(&self.key, &h)?;
+        let keys = backend.prepare_heads(keys, &self.key_norm, eps, rotation)?;
+        let values = backend.linear(&self.value, &h)?;
 
-        let first_position = cache.len();
-        let (heads, dim) = (config.heads, config.head_dim);
-        let mut attended = vec![0.0; queries.len()];
-        let out = &mut attended;
-        match cache.append(index, &keys, &values) {
-            Cached::Half(kv) => ops::attention(&queries, &kv, first_position, heads, dim, out),
-            Cached::Full(kv) => ops::attention(&queries, &kv, first_position, heads, dim, out),
-        }
-        observer(Input::AttentionOutput(index), heads * dim, &attended);
-        ops::add(x, &project(&self.attention_output, &attended));
+        let attended = backend.attention(&queries, &keys, &values, cache, first_position)?;
+        let cols = config.heads * config.head_dim;
+        pass.observe(Input::AttentionOutput(index), cols, &attended)?;
+        backend.add(x, &backend.linear(&self.attention_output, &attended)?)
     }
 
-    fn feed_forward(&self, config: &Config, index: usize, x: &mut [f32], observer: &mut Observer) {
-        let mut h = x.to_vec();
-        ops::rms_norm(&mut h, &self.mlp_norm, config.norm_eps);
-        observer(Input::FeedForward(index), config.hidden_size, &h);
-        let mut gate = project(&self.gate, &h);
-        ops::silu_gate(&mut gate, &project(&self.up, &h));
-        observer(
-            Input::FeedForwardOutput(index),
-            config.intermediate_size,
-            &gate,
-        );
-        ops::add(x, &project(&self.down, &gate));
+    fn feed_forward(&self, pass: &mut Pass<B>, index: usize, x: B::Tensor) -> Result<B::Tensor> {
+        let (backend, config) = (pass.backend, pass.config);
+        let h = backend.rms_norm(&x, &self.mlp_norm, config.norm_eps)?;
+        pass.observe(Input::FeedForward(index), config.hidden_size, &h)?;
+        let gate = backend.linear(&self.gate, &h)?;
+        let gated = backend.silu_gate(gate, &backend.linear(&self.up, &h)?)?;
+        let cols = config.intermediate_size;
+        pass.observe(Input::FeedForwardOutput(index), cols, &gated)?;
+        backend.add(x, &backend.linear(&self.down, &gated)?)
     }
-}
-
-/// [`ops::linear`] into a new buffer.
-fn project(weights: &Matrix, x: &[f32]) -> Vec<f32> {
-    let mut out = vec![0.0; x.len() / weights.cols() * weights.rows()];
-    ops::linear(weights, x, &mut out);
-    out
 }

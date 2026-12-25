@@ -12,7 +12,7 @@ use std::path::Path;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 
-use crate::cache::{KvCache, Precision};
+use crate::backend::Precision;
 use crate::error::{Error, Result, bail};
 use crate::model::{Input, Logits, Model};
 use crate::tensor::{F16, Matrix};
@@ -74,7 +74,7 @@ struct Importance(Vec<(Input, Vec<f32>)>);
 impl Importance {
     fn measure(model: &Model, tokens: &[u32]) -> Result<Self> {
         let mut sums: Vec<(Input, Vec<f32>)> = Vec::new();
-        let mut cache = KvCache::new(model.config(), WINDOW, Precision::Full)?;
+        let mut cache = model.new_cache(WINDOW, Precision::Full)?;
         for window in tokens.chunks(WINDOW) {
             cache.truncate(0);
             model.forward_observed(window, &mut cache, Logits::All, &mut |input, cols, x| {

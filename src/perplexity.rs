@@ -1,6 +1,6 @@
 //! Measures how well a model predicts a text.
 
-use crate::cache::{KvCache, Precision};
+use crate::backend::{Backend, Precision};
 use crate::error::{Result, bail};
 use crate::model::{Logits, Model};
 
@@ -8,8 +8,8 @@ use crate::model::{Logits, Model};
 /// in its window. Windows do not overlap and each starts from an empty cache, so
 /// a window of n tokens gives n - 1 values. A partial window at the end is left
 /// out. `progress` is called with the values of each window.
-pub fn losses(
-    model: &Model,
+pub fn losses<B: Backend>(
+    model: &Model<B>,
     tokens: &[u32],
     window: usize,
     precision: Precision,
@@ -19,7 +19,7 @@ pub fn losses(
         bail!("{} tokens do not fill a window of {window}", tokens.len());
     }
     let vocab_size = model.config().vocab_size;
-    let mut cache = KvCache::new(model.config(), window, precision)?;
+    let mut cache = model.new_cache(window, precision)?;
     for tokens in tokens.chunks_exact(window) {
         cache.truncate(0);
         let logits = model.forward(&tokens[..window - 1], &mut cache, Logits::All)?;
