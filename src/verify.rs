@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::cache::KvCache;
+use crate::cache::{KvCache, Precision};
 use crate::error::{Error, Result, bail};
 use crate::model::{Logits, Model};
 use crate::ops::argmax;
@@ -127,11 +127,12 @@ impl Reference {
         model: &Model,
         tokenizer: &Tokenizer,
         tolerance: f32,
+        precision: Precision,
         mut report: impl FnMut(&Report),
     ) -> Result<bool> {
         let mut passed = !self.cases.is_empty();
         for case in &self.cases {
-            let result = self.check_case(case, model, tokenizer, tolerance)?;
+            let result = self.check_case(case, model, tokenizer, tolerance, precision)?;
             passed &= result.passed();
             report(&result);
         }
@@ -144,10 +145,11 @@ impl Reference {
         model: &Model,
         tokenizer: &Tokenizer,
         tolerance: f32,
+        precision: Precision,
     ) -> Result<Report> {
         let vocab_size = model.config().vocab_size;
         let prompt = &case.tokens;
-        let mut cache = KvCache::new(model.config(), prompt.len() + case.greedy.len())?;
+        let mut cache = KvCache::new(model.config(), prompt.len() + case.greedy.len(), precision)?;
 
         let (rows, expected) = self
             .logits

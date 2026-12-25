@@ -20,6 +20,8 @@ pub struct Config {
     pub norm_eps: f32,
     pub rope_theta: f32,
     pub tied_embeddings: bool,
+    /// Weights per scale and bias if the checkpoint is 4-bit.
+    pub quantised_group: Option<usize>,
 }
 
 impl Config {
@@ -61,6 +63,7 @@ impl Config {
                 Value::Bool(tied) => *tied,
                 other => bail!("tie_word_embeddings is {other}, expected true or false"),
             },
+            quantised_group: quantised_group(&json["quantization"])?,
         };
         if !config.heads.is_multiple_of(config.kv_heads) {
             bail!(
@@ -110,6 +113,30 @@ fn rope_theta(json: &Value) -> Result<f32> {
         bail!("rope_type is {}, which is not supported", rope["rope_type"]);
     }
     float(&rope["rope_theta"], "rope_theta")
+}
+
+/// MLX's description of how weights are quantised. It may also list layers that
+/// are treated differently, which Ember does not support.
+fn quantised_group(json: &Value) -> Result<Option<usize>> {
+    let Value::Object(fields) = json else {
+        return Ok(None);
+    };
+    for (key, value) in fields {
+        let supported = match key.as_str() {
+            "bits" => value == 4,
+            "mode" => value == "affine",
+            "group_size" => true,
+            _ => false,
+        };
+        if !supported {
+            bail!("quantization has {key} {value}, which is not supported");
+        }
+    }
+    if json["bits"].is_null() {
+        bail!("quantization does not say how many bits");
+    }
+    let group = size(json, "group_size")?;
+    Ok(Some(group))
 }
 
 fn size(json: &Value, key: &str) -> Result<usize> {

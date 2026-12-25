@@ -7,14 +7,11 @@
 
 use rayon::prelude::*;
 
-use crate::tensor::{Bf16, Matrix};
+use crate::simd::{LANES, Lanes};
+use crate::tensor::{Bf16, F16, Matrix};
 
-/// Running sums per dot product. Sixteen `f32`s fill four NEON registers, so
-/// [`TOKENS_PER_BLOCK`] dot products fit in half the register file.
-const LANES: usize = 16;
-
-/// Tokens multiplied by the same matrix row at once, so that each weight is
-/// loaded and widened once for all of them.
+/// Tokens multiplied by the same matrix row at once, so that each weight is loaded
+/// once for all of them. Their running sums fill half of the 32 NEON registers.
 const TOKENS_PER_BLOCK: usize = 4;
 
 /// Work is handed to threads in pieces of about this many values. Small enough
@@ -40,6 +37,13 @@ impl Widen for Bf16 {
     }
 }
 
+impl Widen for F16 {
+    #[inline(always)]
+    fn widen(self) -> f32 {
+        self.to_f32()
+    }
+}
+
 /// `a * b + c`. Fused only where the target has the instruction, because
 /// `f32::mul_add` is a slow library call everywhere else.
 #[inline(always)]
@@ -56,7 +60,7 @@ fn mul_add(a: f32, b: f32, c: f32) -> f32 {
 /// Element `i` always goes to lane `i % LANES` and the lanes are always added
 /// in the same order, so the result is the same for every `N`.
 #[inline(always)]
-fn dot<T: Widen, const N: usize>(a: &[T], bs: [&[f32]; N]) -> [f32; N] {
+fn dot<A: Widen, B: Widen, const N: usize>(a: &[A], bs: [&[B]; N]) -> [f32; N] {
     let (a_chunks, a_rest) = a.as_chunks::<LANES>();
     let bs = bs.map(|b| {
         assert_eq!(a.len(), b.len());
@@ -64,18 +68,18 @@ fn dot<T: Widen, const N: usize>(a: &[T], bs: [&[f32]; N]) -> [f32; N] {
         (&chunks[..a_chunks.len()], rest)
     });
 
-    let mut sums = [[0.0; LANES]; N];
+    let mut sums = [Lanes::new([0.0; LANES]); N];
     for (i, a) in a_chunks.iter().enumerate() {
-        let a = a.map(T::widen);
-        let mut b = bs.iter().map(|(chunks, _)| &chunks[i]);
-        sums = sums.map(|sum| {
-            let b = b.next().expect("one per sum");
-            std::array::from_fn(|lane| mul_add(a[lane], b[lane], sum[lane]))
-        });
+        let a = Lanes::new(a.map(A::widen));
+        for n in 0..N {
+            let b = Lanes::new(bs[n].0[i].map(B::widen));
+            sums[n] = a.mul_add(b, sums[n]);
+        }
     }
+    let mut sums = sums.map(Lanes::to_array);
     for n in 0..N {
         for ((sum, a), b) in sums[n].iter_mut().zip(a_rest).zip(bs[n].1) {
-            *sum = mul_add(a.widen(), *b, *sum);
+            *sum = mul_add(a.widen(), b.widen(), *sum);
         }
     }
     sums.map(sum_lanes)
@@ -95,7 +99,7 @@ fn sum_lanes(mut lanes: [f32; LANES]) -> f32 {
 
 /// Dot products of `a` with every row of `rows`.
 #[inline(always)]
-fn dot_rows<T: Widen>(a: &[T], rows: &[f32], out: &mut [f32]) {
+fn dot_rows<A: Widen, B: Widen>(a: &[A], rows: &[B], out: &mut [f32]) {
     let dim = a.len();
     let (outs, rest) = out.as_chunks_mut::<TOKENS_PER_BLOCK>();
     let (blocks, rest_rows) = rows.split_at(outs.len() * TOKENS_PER_BLOCK * dim);
@@ -116,18 +120,22 @@ pub fn linear(weights: &Matrix, x: &[f32], out: &mut [f32]) {
     let tokens = x.len() / cols;
     assert_eq!(x.len(), tokens * cols);
     assert_eq!(out.len(), tokens * rows);
-    let values = weights.values();
     let rows_per_task = VALUES_PER_TASK.div_ceil(cols);
 
     // One output row per matrix row, so that threads write separate memory.
     let multiply = |out: &mut [f32]| {
         out.par_chunks_mut(rows_per_task * tokens)
-            .zip(values.par_chunks(rows_per_task * cols))
-            .for_each(|(out, values)| {
-                for (out, row) in out.chunks_exact_mut(tokens).zip(values.chunks_exact(cols)) {
-                    dot_rows(row, x, out);
-                }
-            });
+            .enumerate()
+            .for_each_init(
+                || vec![0.0; cols],
+                |row, (task, out)| {
+                    let first_row = task * rows_per_task;
+                    for (i, out) in out.chunks_exact_mut(tokens).enumerate() {
+                        weights.read_row(first_row + i, row);
+                        dot_rows(row, x, out);
+                    }
+                },
+            );
     };
     if tokens == 1 {
         multiply(out);
@@ -226,9 +234,9 @@ impl Rotation {
 
 /// Keys and values that attention reads, laid out as
 /// `[kv_head][position][head_dim]` with room for `capacity` positions.
-pub struct KeysValues<'a> {
-    pub keys: &'a [f32],
-    pub values: &'a [f32],
+pub struct KeysValues<'a, T> {
+    pub keys: &'a [T],
+    pub values: &'a [T],
     pub kv_heads: usize,
     pub capacity: usize,
 }
@@ -237,9 +245,9 @@ pub struct KeysValues<'a> {
 ///
 /// `queries` and `out` are `[token][head][head_dim]`, and the first token is at
 /// `first_position`. Each token sees itself and every earlier position.
-pub fn attention(
+pub fn attention<T: Widen + Sync>(
     queries: &[f32],
-    cached: &KeysValues,
+    cached: &KeysValues<T>,
     first_position: usize,
     heads: usize,
     head_dim: usize,
@@ -270,7 +278,7 @@ pub fn attention(
                 out.fill(0.0);
                 for (score, value) in scores.iter().zip(values.chunks_exact(head_dim)) {
                     for (out, value) in out.iter_mut().zip(value) {
-                        *out = mul_add(*score, *value, *out);
+                        *out = mul_add(*score, value.widen(), *out);
                     }
                 }
             },

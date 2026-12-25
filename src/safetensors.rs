@@ -13,19 +13,21 @@ use memmap2::Mmap;
 use serde_json::Value;
 
 use crate::error::{Error, Result, bail};
-use crate::tensor::{Bf16, Matrix, cast_slice};
+use crate::tensor::{Affine, Halves, Mapped, Matrix, Plain, Weights, cast_slice};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dtype {
     Bf16,
+    F16,
     F32,
+    U32,
 }
 
 impl Dtype {
     fn size(self) -> usize {
         match self {
-            Dtype::Bf16 => 2,
-            Dtype::F32 => 4,
+            Dtype::Bf16 | Dtype::F16 => 2,
+            Dtype::F32 | Dtype::U32 => 4,
         }
     }
 }
@@ -62,19 +64,47 @@ impl SafeTensors {
         self.entries.contains_key(name)
     }
 
-    /// A 2-D bf16 tensor, left in the mapped file.
-    pub fn matrix(&self, name: &str, rows: usize, cols: usize) -> Result<Matrix> {
-        let entry = self.entry(name, Dtype::Bf16, &[rows, cols])?;
-        Matrix::new(self.map.clone(), entry.bytes.clone(), rows, cols)
-            .map_err(|e| self.error(name, e))
+    /// The weights of `<name>.weight`: bf16, or 4-bit in groups of `group`.
+    pub fn matrix(
+        &self,
+        name: &str,
+        rows: usize,
+        cols: usize,
+        group: Option<usize>,
+    ) -> Result<Matrix> {
+        let weight = format!("{name}.weight");
+        let weights = match group {
+            None => Weights::Bf16(self.mapped(&weight, Dtype::Bf16, &[rows, cols])?),
+            Some(group) => {
+                let shape = [rows, cols / group];
+                Weights::Affine(Affine {
+                    // Eight codes to a word.
+                    codes: self.mapped(&weight, Dtype::U32, &[rows, cols / 8])?,
+                    scales: self.halves(&format!("{name}.scales"), &shape)?,
+                    biases: self.halves(&format!("{name}.biases"), &shape)?,
+                    group,
+                })
+            }
+        };
+        Matrix::new(rows, cols, weights).map_err(|e| self.error(&weight, e))
     }
 
-    /// A 1-D bf16 tensor, widened to f32.
+    fn mapped<T: Plain>(&self, name: &str, dtype: Dtype, shape: &[usize]) -> Result<Mapped<T>> {
+        let entry = self.entry(name, dtype, shape)?;
+        Mapped::new(self.map.clone(), entry.bytes.clone()).map_err(|e| self.error(name, e))
+    }
+
+    fn halves(&self, name: &str, shape: &[usize]) -> Result<Halves> {
+        match self.entries.get(name).map(|e| e.dtype) {
+            Some(Dtype::F16) => Ok(Halves::F16(self.mapped(name, Dtype::F16, shape)?)),
+            _ => Ok(Halves::Bf16(self.mapped(name, Dtype::Bf16, shape)?)),
+        }
+    }
+
+    /// A 1-D tensor of either 16-bit type, widened to f32.
     pub fn vector(&self, name: &str, len: usize) -> Result<Vec<f32>> {
-        let entry = self.entry(name, Dtype::Bf16, &[len])?;
-        let values: &[Bf16] =
-            cast_slice(&self.map[entry.bytes.clone()]).map_err(|e| self.error(name, e))?;
-        Ok(values.iter().map(|v| v.to_f32()).collect())
+        let values = self.halves(name, &[len])?;
+        Ok((0..len).map(|i| values.get(i)).collect())
     }
 
     /// A 2-D f32 tensor with a given number of columns, as `(rows, values)`.
@@ -134,7 +164,9 @@ fn parse_header(file: &[u8]) -> Result<HashMap<String, Entry>> {
         }
         let dtype = match info["dtype"].as_str() {
             Some("BF16") => Dtype::Bf16,
+            Some("F16") => Dtype::F16,
             Some("F32") => Dtype::F32,
+            Some("U32") => Dtype::U32,
             other => bail!("{name}: unsupported dtype {other:?}"),
         };
         let (Some(shape), Some(offsets)) = (

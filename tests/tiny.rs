@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ember::cache::KvCache;
+use ember::cache::{KvCache, Precision};
 use ember::model::{Logits, Model};
 use ember::tokenizer::Tokenizer;
 use ember::verify::Reference;
@@ -19,6 +19,15 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn check_against_transformers(directory: PathBuf) {
+    let reference = Reference::load(&directory.join("reference")).unwrap();
+    let tokenizer = Tokenizer::load(&directory.join("tokenizer.json")).unwrap();
+    let model = Model::load(&directory).unwrap();
+    let report = |report: &_| println!("{report}");
+    let passed = reference.check(&model, &tokenizer, TOLERANCE, Precision::Full, report);
+    assert!(passed.unwrap());
+}
+
 fn model() -> Model {
     Model::load(&fixture("")).unwrap()
 }
@@ -30,14 +39,12 @@ fn tokens() -> Vec<u32> {
 
 #[test]
 fn output_matches_transformers() {
-    let reference = Reference::load(&fixture("reference")).unwrap();
-    let tokenizer = Tokenizer::load(&fixture("tokenizer.json")).unwrap();
-    let passed = reference
-        .check(&model(), &tokenizer, TOLERANCE, |report| {
-            println!("{report}")
-        })
-        .unwrap();
-    assert!(passed);
+    check_against_transformers(fixture(""));
+}
+
+#[test]
+fn four_bit_output_matches_transformers() {
+    check_against_transformers(fixture("../tiny-4bit"));
 }
 
 #[test]
@@ -68,25 +75,49 @@ fn decoding_reverses_encoding() {
 /// With the cache off, every step runs the whole sequence from nothing.
 #[test]
 fn cache_on_and_off_agree_exactly() {
-    let (model, tokens) = (model(), tokens());
-    let mut cache = KvCache::new(model.config(), tokens.len()).unwrap();
-    for len in 1..=tokens.len() {
-        let cached = model
-            .forward(&tokens[len - 1..len], &mut cache, Logits::Last)
-            .unwrap();
-        let mut empty = KvCache::new(model.config(), len).unwrap();
-        let uncached = model
-            .forward_in_batches(&tokens[..len], len, &mut empty, Logits::Last)
-            .unwrap();
-        assert_eq!(cached, uncached, "at {len} tokens");
+    let tokens = tokens();
+    let four_bit = Model::load(&fixture("../tiny-4bit")).unwrap();
+    for (model, precision) in [
+        (model(), Precision::Full),
+        (model(), Precision::Half),
+        (four_bit, Precision::Half),
+    ] {
+        let new_cache = || KvCache::new(model.config(), tokens.len(), precision).unwrap();
+        let mut cache = new_cache();
+        for len in 1..=tokens.len() {
+            let cached = model
+                .forward(&tokens[len - 1..len], &mut cache, Logits::Last)
+                .unwrap();
+            let uncached = model
+                .forward_in_batches(&tokens[..len], len, &mut new_cache(), Logits::Last)
+                .unwrap();
+            assert_eq!(
+                cached, uncached,
+                "at {len} tokens with a {precision:?} cache"
+            );
+        }
     }
+}
+
+/// The cheaper cache must change logits, but only slightly.
+#[test]
+fn half_precision_cache_is_close() {
+    let (model, tokens) = (model(), tokens());
+    let run = |precision| {
+        let mut cache = KvCache::new(model.config(), tokens.len(), precision).unwrap();
+        model.forward(&tokens, &mut cache, Logits::All).unwrap()
+    };
+    let (full, half) = (run(Precision::Full), run(Precision::Half));
+    let difference = full.iter().zip(&half).map(|(a, b)| (a - b).abs());
+    let difference = difference.fold(0.0, f32::max);
+    assert!(difference > 0.0 && difference < 0.02, "{difference}");
 }
 
 #[test]
 fn batch_size_does_not_change_the_result() {
     let (model, tokens) = (model(), tokens());
     let run = |batch| {
-        let mut cache = KvCache::new(model.config(), tokens.len()).unwrap();
+        let mut cache = KvCache::new(model.config(), tokens.len(), Precision::Full).unwrap();
         model
             .forward_in_batches(&tokens, batch, &mut cache, Logits::All)
             .unwrap()
@@ -100,7 +131,7 @@ fn batch_size_does_not_change_the_result() {
 #[test]
 fn a_truncated_cache_can_be_continued() {
     let (model, tokens) = (model(), tokens());
-    let mut cache = KvCache::new(model.config(), tokens.len()).unwrap();
+    let mut cache = KvCache::new(model.config(), tokens.len(), Precision::Full).unwrap();
     let expected = model.forward(&tokens, &mut cache, Logits::Last).unwrap();
 
     cache.truncate(40);
@@ -115,8 +146,8 @@ fn a_truncated_cache_can_be_continued() {
 #[test]
 fn bad_input_is_an_error() {
     let model = model();
-    assert!(KvCache::new(model.config(), 1025).is_err());
-    let mut cache = KvCache::new(model.config(), 4).unwrap();
+    assert!(KvCache::new(model.config(), 1025, Precision::Full).is_err());
+    let mut cache = KvCache::new(model.config(), 4, Precision::Full).unwrap();
     for tokens in [&[][..], &[420], &[0; 5]] {
         assert!(model.forward(tokens, &mut cache, Logits::Last).is_err());
         assert!(cache.is_empty());

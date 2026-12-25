@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use crate::cache::KvCache;
+use crate::cache::{KvCache, Precision};
 use crate::error::{Result, bail};
 use crate::memory::{PeakMemory, peak_memory};
 use crate::model::{Logits, Model};
@@ -13,6 +13,7 @@ pub struct Options {
     pub prompt_tokens: usize,
     pub new_tokens: usize,
     pub runs: usize,
+    pub cache: Precision,
 }
 
 pub struct Measurements {
@@ -30,12 +31,13 @@ pub fn run(model: &Model, options: &Options) -> Result<Measurements> {
         prompt_tokens,
         new_tokens,
         runs,
+        cache: precision,
     } = *options;
     if prompt_tokens == 0 || new_tokens == 0 || runs == 0 {
         bail!("prompt tokens, new tokens and runs must all be at least 1");
     }
     let prompt = arbitrary_tokens(prompt_tokens, model.config().vocab_size);
-    let mut cache = KvCache::new(model.config(), prompt_tokens + new_tokens)?;
+    let mut cache = KvCache::new(model.config(), prompt_tokens + new_tokens, precision)?;
     let mut prompt_speeds = Vec::new();
     let mut generation_speeds = Vec::new();
     for run in 0..=runs {
