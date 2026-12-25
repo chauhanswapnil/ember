@@ -17,6 +17,7 @@ pub mod ops;
 pub mod perplexity;
 pub mod quantise;
 pub mod safetensors;
+pub mod session;
 mod simd;
 pub mod tensor;
 pub mod tokenizer;

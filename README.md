@@ -32,11 +32,13 @@ and peak memory.
 | File | Holds |
 | --- | --- |
 | `src/model.rs` | Qwen3: what to compute |
-| `src/ops.rs` | CPU kernels: how to compute it |
+| `src/backend.rs` | what a model needs from the hardware |
+| `src/cpu.rs`, `src/ops.rs`, `src/simd.rs` | the CPU backend and its kernels |
+| `src/metal.rs`, `src/kernels.metal` | the Metal backend and its kernels |
 | `src/cache.rs` | the KV cache |
 | `src/safetensors.rs`, `src/tensor.rs`, `src/config.rs` | reading checkpoints |
 | `src/tokenizer.rs` | byte-level BPE |
 | `src/quantise.rs`, `src/perplexity.rs` | making 4-bit checkpoints; measuring their quality |
-| `src/verify.rs`, `src/bench.rs` | comparison with the reference; measurements |
+| `src/verify.rs`, `src/bench.rs`, `src/session.rs` | comparison with the reference; measurements; replaying a recorded agent session |
 
 [docs/decisions.md](docs/decisions.md) records the choices that shaped the code.

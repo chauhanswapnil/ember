@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ember::backend::{Backend, Precision};
@@ -11,10 +11,12 @@ use ember::bench;
 use ember::config;
 use ember::cpu::Cpu;
 use ember::error::{Error, Result};
+use ember::memory::peak_memory;
 use ember::model::{Logits, Model};
 use ember::ops::argmax;
 use ember::perplexity;
 use ember::quantise::quantise;
+use ember::session::{self, Replay};
 use ember::tokenizer::Tokenizer;
 use ember::verify::{Reference, Tolerance};
 
@@ -29,14 +31,16 @@ usage: ember generate   --model DIR --prompt TEXT [--max-tokens N]
                         [--losses FILE]
        ember verify     --model DIR --reference DIR | --prompts FILE
        ember bench      --model DIR [--prompt-tokens N] [--new-tokens N] [--runs N]
-       ember profile    --model DIR [--prompt-tokens N] [--new-tokens N]
+       ember session    --model DIR --session FILE [--turns N]
+       ember profile    --model DIR --session FILE [--turns N]
 
 DIR for --model holds a Hugging Face checkpoint: config.json,
 model.safetensors, tokenizer.json and generation_config.json.
 
 verify compares with what scripts/reference.py recorded, or runs the prompts of
-a JSON file on the CPU backend and compares with that. profile runs one Metal
-kernel at a time and lists how long each takes.
+a JSON file on the CPU backend and compares with that. session replays a recorded
+conversation and measures every turn. profile does the same on Metal, one kernel
+at a time, and lists how long each takes.
 
 Every command also takes --threads N. All but quantise take --cache-bits, 16 or
 32: the default is 32 for verify and 16 for the rest. All but quantise and
@@ -63,6 +67,7 @@ fn main() -> ExitCode {
         "perplexity" => on_backend!(run_perplexity, options),
         "verify" => on_backend!(verify, options),
         "bench" => on_backend!(run_bench, options),
+        "session" => on_backend!(run_session, options),
         #[cfg(target_os = "macos")]
         "profile" => run_profile(options),
         _ => Err(Error::new(USAGE)),
@@ -217,38 +222,151 @@ fn run_bench<B: Backend>(backend: B, mut options: Options) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Runs a prompt, then new tokens after it, and lists the GPU time of each kernel.
+/// Replays a session and lists what each turn cost.
+fn run_session<B: Backend>(backend: B, mut options: Options) -> Result<ExitCode> {
+    let session = Session::parse(&mut options)?;
+    options.finish()?;
+    let model = Model::load_on(backend, &session.model)?;
+    let mut replay = Replay::new(
+        &model,
+        &session.tokenizer,
+        session.capacity,
+        session.precision,
+    )?;
+
+    println!(
+        "{:>4} {:>7} {:>7} {:>6} {:>6} {:>8} {:>8} {:>6} {:>8} {:>8} {:>8} {:>9}",
+        "turn",
+        "prompt",
+        "reused",
+        "share",
+        "new",
+        "tokenise",
+        "process",
+        "reply",
+        "generate",
+        "tokens/s",
+        "context",
+        "peak MB"
+    );
+    let mut sum = [0.0; 6];
+    for (i, turn) in session.turns.iter().enumerate() {
+        let prompt = replay.prompt(&turn.prompt)?;
+        let reply = replay.reply(&turn.reply)?;
+        let peak = peak_memory();
+        println!(
+            "{:>4} {:>7} {:>7} {:>5.1}% {:>6} {:>6.0}ms {:>7.2}s {:>6} {:>7.2}s {:>8.1} {:>8} {:>9.0}",
+            i + 1,
+            prompt.tokens,
+            prompt.reused,
+            prompt.reused as f64 / prompt.tokens as f64 * 100.0,
+            prompt.tokens - prompt.reused,
+            prompt.tokenising.as_secs_f64() * 1e3,
+            prompt.processing.as_secs_f64(),
+            reply.tokens,
+            reply.time.as_secs_f64(),
+            reply.tokens as f64 / reply.time.as_secs_f64(),
+            replay.context(),
+            peak.footprint.unwrap_or(peak.resident) as f64 / 1e6,
+        );
+        for (sum, value) in sum.iter_mut().zip([
+            prompt.tokens as f64,
+            prompt.reused as f64,
+            prompt.tokenising.as_secs_f64(),
+            prompt.processing.as_secs_f64(),
+            reply.tokens as f64,
+            reply.time.as_secs_f64(),
+        ]) {
+            *sum += value;
+        }
+    }
+    let [prompt, reused, tokenising, processing, reply, generating] = sum;
+    println!(
+        "\nprompts   {prompt:.0} tokens, {reused:.0} reused ({:.1}%)",
+        reused / prompt * 100.0
+    );
+    println!("tokenise  {tokenising:.2} s");
+    println!(
+        "process   {processing:.2} s, {:.1} tokens/s",
+        (prompt - reused) / processing
+    );
+    println!(
+        "generate  {generating:.2} s, {:.1} tokens/s",
+        reply / generating
+    );
+    let peak = peak_memory();
+    println!("resident  {:.0} MB at most", peak.resident as f64 / 1e6);
+    if let Some(footprint) = peak.footprint {
+        println!("footprint {:.0} MB at most", footprint as f64 / 1e6);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What `session` and `profile` need to replay a conversation.
+struct Session {
+    model: PathBuf,
+    tokenizer: Tokenizer,
+    turns: Vec<session::Turn>,
+    /// Room for the longest turn.
+    capacity: usize,
+    precision: Precision,
+}
+
+impl Session {
+    fn parse(options: &mut Options) -> Result<Self> {
+        let model = PathBuf::from(options.required("model")?);
+        let mut turns = session::load(Path::new(&options.required("session")?))?;
+        turns.truncate(options.number("turns", usize::MAX)?);
+        let tokenizer = Tokenizer::load(&model.join("tokenizer.json"))?;
+        let lengths = turns
+            .iter()
+            .map(|turn| tokenizer.encode(&turn.prompt).len() + tokenizer.encode(&turn.reply).len());
+        Ok(Session {
+            capacity: lengths.max().unwrap_or(0),
+            precision: options.cache_precision(16)?,
+            model,
+            tokenizer,
+            turns,
+        })
+    }
+}
+
+/// Replays a session and lists the GPU time of each kernel.
 #[cfg(target_os = "macos")]
 fn run_profile(mut options: Options) -> Result<ExitCode> {
-    let directory = options.required("model")?;
-    let prompt_tokens = options.number("prompt-tokens", 512)?;
-    let new_tokens = options.number("new-tokens", 32)?;
-    let precision = options.cache_precision(16)?;
+    let session = Session::parse(&mut options)?;
     options.finish()?;
+    let model = Model::load_on(ember::metal::Metal::profiled()?, &session.model)?;
+    let mut replay = Replay::new(
+        &model,
+        &session.tokenizer,
+        session.capacity,
+        session.precision,
+    )?;
 
-    let metal = ember::metal::Metal::profiled()?;
-    let model = Model::load_on(metal, Path::new(&directory))?;
-    let mut cache = model.new_cache(prompt_tokens + new_tokens, precision)?;
-    // The first pass also reads the weights from disk, so it is not counted.
-    model.forward(&vec![0; prompt_tokens], &mut cache, Logits::Last)?;
-    model.backend().take_profile();
-    cache.truncate(0);
-
-    let report = |what: &str| {
-        let profile = model.backend().take_profile();
-        let total: f64 = profile.values().map(|(_, seconds)| seconds).sum();
-        println!("{what}: {:.1} ms", total * 1e3);
-        for (kernel, (count, seconds)) in profile {
-            let (ms, share) = (seconds * 1e3, seconds / total * 100.0);
-            println!("  {kernel:<26} {count:>6} times {ms:>9.2} ms {share:>5.1}%");
+    let mut prompts = ember::metal::Profile::new();
+    let mut replies = ember::metal::Profile::new();
+    let collect = |into: &mut ember::metal::Profile| {
+        for (kernel, (count, seconds)) in model.backend().take_profile() {
+            let entry = into.entry(kernel).or_default();
+            entry.0 += count;
+            entry.1 += seconds;
         }
     };
-    model.forward(&vec![0; prompt_tokens], &mut cache, Logits::Last)?;
-    report("prompt");
-    for _ in 0..new_tokens {
-        model.forward(&[0], &mut cache, Logits::Last)?;
+    for turn in &session.turns {
+        replay.prompt(&turn.prompt)?;
+        collect(&mut prompts);
+        replay.reply(&turn.reply)?;
+        collect(&mut replies);
     }
-    report("generation");
+    for (what, profile) in [("prompts", prompts), ("replies", replies)] {
+        let total: f64 = profile.values().map(|(_, seconds)| seconds).sum();
+        println!("{what}: {total:.2} s on the GPU");
+        for (kernel, (count, seconds)) in profile {
+            let share = seconds / total * 100.0;
+            println!("  {kernel:<26} {count:>7} times {seconds:>8.3} s {share:>5.1}%");
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
 
