@@ -40,5 +40,5 @@ document.querySelector(".done")?.addEventListener("click", event => {
   mark();
 });
 mark();
-// Opened as a file, there is no chat to go to.
-if (location.protocol === "file:") document.getElementById("to-chat").remove();
+// Opened as a file, there is no server for the other tabs.
+if (location.protocol === "file:") document.querySelectorAll(".served").forEach(tab => tab.remove());

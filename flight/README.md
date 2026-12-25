@@ -70,6 +70,9 @@ function again and again.
 cargo run --release --offline --example peek -- models/Qwen3-0.6B-4bit "The capital of France is Paris, and the capital of"
 ```
 
+The **Inside** tab of the page shows the same thing in colour, and part 2's `lens`
+below it.
+
 Read a row as "having seen everything up to this token, I expect ...". The
 `chance` column is how likely the model thought this token was before it saw it.
 

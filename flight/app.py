@@ -28,6 +28,7 @@ PORT = int(os.environ.get("PORT", 8090))
 LLAMA_PORT = PORT + 1
 CONTEXT = 8192
 WORKER = ROOT / "target/release/examples/worker"
+INSPECT = ROOT / "target/release/examples/inspect"
 LOGS = ROOT / "reference/flight-logs"
 # The only files that a browser can ask for.
 PUBLIC = [ROOT / "flight/site", ROOT / "reference/reading"]
@@ -206,9 +207,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed():
             return
-        if self.path == "/":
+        if self.path in ("/", "/inside"):
+            page = "app.html" if self.path == "/" else "inside.html"
             self.begin(200, "text/html; charset=utf-8")
-            self.wfile.write((ROOT / "flight/app.html").read_bytes())
+            self.wfile.write((ROOT / "flight" / page).read_bytes())
         elif self.path == "/models":
             self.begin(200, "application/json")
             self.wfile.write(json.dumps(list(models())).encode())
@@ -230,10 +232,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return
-        if self.path != "/chat" or self.headers.get("Content-Type") != "application/json":
+        if (
+            self.path not in ("/chat", "/inspect")
+            or self.headers.get("Content-Type") != "application/json"
+        ):
             self.begin(404, "text/plain")
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/inspect":
+            self.inspect(request["text"])
+            return
         self.begin(200, "application/x-ndjson")
         with ENGINE.lock:
             try:
@@ -250,6 +258,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.send({"error": str(error)})
                 except ConnectionError:
                     pass
+
+    def inspect(self, text):
+        # A small model on the CPU, so it can run beside the one that chats.
+        done = subprocess.run(
+            [INSPECT, ROOT / "models/Qwen3-0.6B-4bit", text], capture_output=True, check=False
+        )
+        self.begin(200, "application/json")
+        failure = {"error": done.stderr.decode(errors="replace").strip()}
+        self.wfile.write(done.stdout if done.returncode == 0 else json.dumps(failure).encode())
 
     def send(self, answer):
         self.wfile.write(json.dumps(answer).encode() + b"\n")
