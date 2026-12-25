@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>The KV cache, and why prompts are fast and replies slow · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html" aria-current="page"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<p class="part">Part 3 of 7</p><h1>The KV cache, and why prompts are fast and replies slow</h1><p>Keys and values of earlier tokens never change, because no token looks ahead. So
+the engine keeps them, and each new token costs one row of work instead of the
+whole text again. That is the KV cache. It is also most of the memory that grows.</p>
+<figure><svg viewBox="0 0 720 176" role="img" aria-label="At step five, the keys and values of four tokens come from the cache and one is new"><g class="cells"><rect class="kept" x="110" y="34" width="40" height="20" rx="4"/><text x="96" y="49" text-anchor="end">step 1</text><rect class="kept" x="110" y="60" width="40" height="20" rx="4"/><rect class="kept" x="156" y="60" width="40" height="20" rx="4"/><text x="96" y="75" text-anchor="end">step 2</text><rect class="kept" x="110" y="86" width="40" height="20" rx="4"/><rect class="kept" x="156" y="86" width="40" height="20" rx="4"/><rect class="kept" x="202" y="86" width="40" height="20" rx="4"/><text x="96" y="101" text-anchor="end">step 3</text><rect class="kept" x="110" y="112" width="40" height="20" rx="4"/><rect class="kept" x="156" y="112" width="40" height="20" rx="4"/><rect class="kept" x="202" y="112" width="40" height="20" rx="4"/><rect class="kept" x="248" y="112" width="40" height="20" rx="4"/><text x="96" y="127" text-anchor="end">step 4</text><rect class="kept" x="110" y="138" width="40" height="20" rx="4"/><rect class="kept" x="156" y="138" width="40" height="20" rx="4"/><rect class="kept" x="202" y="138" width="40" height="20" rx="4"/><rect class="kept" x="248" y="138" width="40" height="20" rx="4"/><rect class="new" x="294" y="138" width="40" height="20" rx="4"/><text x="96" y="153" text-anchor="end">step 5</text></g><g class="cells"><text x="110" y="22">tokens so far</text><rect class="new" x="400" y="60" width="40" height="20" rx="4"/><text x="452" y="75">computed in this step</text><rect class="kept" x="400" y="92" width="40" height="20" rx="4"/><text x="452" y="107">same as in earlier steps</text></g></svg><figcaption>Without a cache every cell is computed at every step. With one, only the newest is, and the rest is read from memory.</figcaption></figure><p><strong>Read</strong> <a href="src-cache-rs.html"><code>src/cache.rs</code></a>, <code>attend</code> in <a href="src-cpu-rs.html"><code>src/cpu.rs</code></a>, and &quot;Cache on and off&quot; in
+<a href="docs-correctness-md.html"><code>docs/correctness.md</code></a>.</p>
+<p><strong>Work out by hand</strong>, then check with <code>bench</code>:</p>
+<ul>
+<li>The cache of Qwen3-0.6B takes 28 layers x 8 heads x 128 numbers x 2 (key and
+value) x 2 bytes = 112 KiB per token. How much at 4,096 tokens? At 32,768?</li>
+<li>Generating one token reads every weight once: about 373 MB in 4 bits. Apple
+gives 120 GB/s of memory bandwidth for the M4. What is the most tokens per second
+that could ever come out?</li>
+</ul>
+<div class="block"><pre tabindex="0"><code>./target/release/ember<span class="w"> </span>bench<span class="w"> </span>--backend<span class="w"> </span>metal<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B-4bit<span class="w"> </span>--prompt-tokens<span class="w"> </span><span class="m">512</span>
+./target/release/ember<span class="w"> </span>bench<span class="w"> </span>--backend<span class="w"> </span>metal<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B-4bit<span class="w"> </span>--prompt-tokens<span class="w"> </span><span class="m">3968</span><span class="w"> </span>--runs<span class="w"> </span><span class="m">2</span>
+</code></pre></div>
+<p>Prompt speed is far higher than generation speed for the same arithmetic per
+token. A prompt processes many tokens for each time it reads the weights, so it is
+limited by <em>compute</em>. Generation reads all the weights for a single token, so it
+is limited by <em>memory bandwidth</em>. Most of inference engineering follows from this
+one fact.</p>
+<p><strong>Change</strong> In <code>generate</code> in <a href="src-main-rs.html"><code>src/main.rs</code></a>, turn the cache off: keep a <code>Vec</code> with
+all tokens so far, and in the loop call <code>cache.truncate(0)</code> and run all of them.
+The text must stay the same. How does the time per token grow? Use the CPU, where
+the outputs are equal to the last bit.</p>
+<p><strong>In chat</strong>, look at the line after each reply: &quot;cached + new&quot;. The second message
+only processes what is new. Agents live or die by this: <code>ember session</code> replays a
+recorded one.</p>
+<div class="block"><pre tabindex="0"><code>./target/release/ember<span class="w"> </span>session<span class="w"> </span>--backend<span class="w"> </span>metal<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B-4bit<span class="w"> </span>--session<span class="w"> </span>scripts/session.json<span class="w"> </span>--turns<span class="w"> </span><span class="m">10</span>
+</code></pre></div>
+
+<footer><button class="done" data-part="part-3.html">Mark as done</button><a href="part-4.html">Next: Fewer bits</a></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

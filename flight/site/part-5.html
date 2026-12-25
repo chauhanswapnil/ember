@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>The GPU · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html" aria-current="page"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<p class="part">Part 5 of 7</p><h1>The GPU</h1><p><strong>Read</strong> in this order:</p>
+<ol>
+<li><a href="src-backend-rs.html"><code>src/backend.rs</code></a>: the list of operations that a backend must have.</li>
+<li><a href="docs-decisions-md.html"><code>docs/decisions.md</code></a>, the parts about Metal.</li>
+<li><a href="src-kernels-metal.html"><code>src/kernels.metal</code></a>: <code>add</code>, then <code>rms_norm</code>, then <code>linear_one</code>, then
+<code>attend_one</code>. Leave the two <code>_batch</code> kernels for last.</li>
+<li><a href="src-metal-rs.html"><code>src/metal.rs</code></a>: <code>record</code>, then <code>linear</code>, then <code>attention</code>.</li>
+</ol>
+<p>Words you need: a <em>thread</em> is one lane; 32 lanes run in lockstep as a
+<em>SIMD-group</em>; several SIMD-groups form a <em>threadgroup</em>, which shares up to 32 KB of
+fast <em>threadgroup memory</em>. <code>simd_sum</code> adds up a value over the 32 lanes. A
+<em>barrier</em> makes the threads wait for each other.</p>
+<p><strong>Run</strong></p>
+<div class="block"><pre tabindex="0"><code>./target/release/ember<span class="w"> </span>profile<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B-4bit<span class="w"> </span>--session<span class="w"> </span>scripts/session.json<span class="w"> </span>--turns<span class="w"> </span><span class="m">5</span>
+</code></pre></div>
+<p>It lists the GPU time of each kernel, for prompts and for replies. Which kernel
+would you speed up first? If that kernel became infinitely fast, how much faster
+would the whole thing be? (That limit is <em>Amdahl's law</em>.)</p>
+<p><strong>Change</strong> one constant at a time and measure with the two <code>bench</code> commands from
+part 3. Write down a prediction first.</p>
+<ul>
+<li><code>ATTENTION_SIMDGROUPS</code> in <a href="src-metal-rs.html"><code>src/metal.rs</code></a>: 8, 16, 32.</li>
+<li><code>BATCH</code> in the Metal <code>impl Backend</code>: 64, 128, 1024.</li>
+<li><code>KERNELS_PER_COMMAND_BUFFER</code>: 1, 16, 512.</li>
+</ul>
+<p>Kernels are compiled when the program starts, so mistakes in <a href="src-kernels-metal.html"><code>kernels.metal</code></a> show
+up as an error when you run it, not when you build. For wrong buffers and sizes,
+put <code>MTL_DEBUG_LAYER=1</code> before the command.</p>
+<p>After any change to a kernel, this must pass. It takes seconds:</p>
+<div class="block"><pre tabindex="0"><code>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--release<span class="w"> </span>--offline<span class="w"> </span>--test<span class="w"> </span>tiny
+</code></pre></div>
+
+<footer><button class="done" data-part="part-5.html">Mark as done</button><a href="part-6.html">Next: Build a real speed-up: prompt lookup</a></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

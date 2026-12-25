@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Plan · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html" aria-current="page"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>Plan</h1>
+<p>The first model is Qwen3-0.6B. Development happens on an M4 MacBook Pro with
+16 GB; the low-power target is an M1 Mac mini with 8 GB. The public API is
+deliberately not designed yet.</p>
+<h2>1. Correct on the CPU, then a baseline</h2>
+<p>Load Qwen3-0.6B, tokenise and generate, with a KV cache, checked against Hugging
+Face Transformers in 32-bit floats. Done when:</p>
+<ul>
+<li>Token ids match exactly on a fixed set of prompts.</li>
+<li>Logits agree within a tolerance that is written down.</li>
+<li>256 tokens of greedy output are identical, unless the reference's top two
+logits at the first difference are within that tolerance.</li>
+<li>Output with the cache on and off agrees.</li>
+<li>Prompt speed, generation speed and peak memory are recorded on both Macs with
+one repeatable command.</li>
+</ul>
+<h2>2. Quantise to 4 bits</h2>
+<p>Keep the full-precision path as our own reference. Quantise the embeddings too,
+or show that the target holds without it. Done when:</p>
+<ul>
+<li>Peak memory is under 1 GB with a context of 4,096 tokens.</li>
+<li>Perplexity is no worse than llama.cpp's 4-bit version of the model at a similar
+file size, on the same tokens with the same context windows.</li>
+</ul>
+<h2>3. Metal</h2>
+<p>A GPU backend behind the same model code. Done when:</p>
+<ul>
+<li>It passes the checks of step 1 against our CPU version, with a tolerance suited
+to GPU precision.</li>
+<li>Prompt speed, generation speed and memory are compared with llama.cpp and MLX
+on the M1. Being within 25% of the faster one is a goal, not a condition. If we
+miss it, we explain where the time goes and move on.</li>
+</ul>
+<h2>4. Profile a long agent session</h2>
+<p>Replay a recorded session of about 32,000 tokens on the M1, including the
+assistant's turns, so that every run is identical. Reuse the cache between turns.
+Repeat a shorter session with a larger model, such as Qwen3-4B in 4 bits. Done
+when:</p>
+<ul>
+<li>Time and memory are broken down per turn, with how much of each prompt was
+reused.</li>
+<li>We have written down what to optimise next and which part could become a
+library.</li>
+</ul>
+
+
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

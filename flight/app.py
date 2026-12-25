@@ -1,4 +1,5 @@
-"""A local page to pick a model and chat with it. Works with no internet.
+"""A local page to pick a model and chat with it, and the learning site in flight/site.
+Works with no internet.
 
     flight/start.sh
 
@@ -8,6 +9,7 @@ in llama.cpp. One model is loaded at a time, to leave memory for everything else
 
 import http.server
 import json
+import mimetypes
 import pathlib
 import platform
 import signal
@@ -17,6 +19,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -25,6 +28,9 @@ LLAMA_PORT = 8091
 CONTEXT = 8192
 WORKER = ROOT / "target/release/examples/worker"
 LOGS = ROOT / "reference/flight-logs"
+# The only files that a browser can ask for.
+PUBLIC = [ROOT / "flight/site", ROOT / "reference/reading"]
+PUBLIC_FILES = [ROOT / "flight" / name for name in ("style.css", "learn.css", "learn.js")]
 BACKEND = "metal" if platform.system() == "Darwin" else "cpu"
 
 
@@ -206,7 +212,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.begin(200, "application/json")
             self.wfile.write(json.dumps(list(models())).encode())
         else:
+            self.send_file()
+
+    def send_file(self):
+        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        file = (ROOT / path.lstrip("/")).resolve()
+        public = file in PUBLIC_FILES or any(file.is_relative_to(folder) for folder in PUBLIC)
+        if not public or not file.is_file():
             self.begin(404, "text/plain")
+            self.wfile.write(b"There is no such page.")
+            return
+        kind = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+        self.begin(200, f"{kind}; charset=utf-8" if kind.startswith("text/") else kind)
+        self.wfile.write(file.read_bytes())
 
     def do_POST(self):
         if not self.allowed():

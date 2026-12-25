@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Decisions · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html" aria-current="page"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>Decisions</h1>
+<h2>Weights stay in the mapped file</h2>
+<p>The bf16 weights are used in place from the memory-mapped checkpoint and widened
+to f32 as they are multiplied, which is exact. Converting them on load would
+double their size to 2.4 GB. It would also turn clean pages, which the system can
+drop and read again, into pages that have to be swapped.</p>
+<h2>Results do not depend on batching or threads</h2>
+<p>Every sum is accumulated in a fixed order, so the KV cache gives exactly the same
+output as no cache, at any batch size and thread count. The cost is that a kernel
+cannot reorder additions for speed without changing all paths together.</p>
+<h2>A backend is a set of whole operations</h2>
+<p><a href="src-model-rs.html"><code>model.rs</code></a> says what to compute through the <code>Backend</code> trait: multiply by a weight
+matrix, normalise, prepare heads, attend, and a few more. Both backends run the
+same model code. The operations are this large because Metal needs them to be: a
+kernel that normalises and rotates in one go reads the data once, and attention
+never has to store its scores. A tensor belongs to its backend, so that a GPU can
+queue work and only wait when the logits are read.</p>
+<p>Looking up embeddings stays on the CPU. It copies one row per token.</p>
+<h2>The Metal kernels are compiled when the program starts</h2>
+<p>The source is built into the binary, and the system compiles it. Compiling them
+ahead of time needs Xcode, while the rest only needs the command-line tools.</p>
+<h2>Metal reads the weights from the mapped file</h2>
+<p>The GPU gets a buffer over the file's own pages, so the weights are not copied.
+Files have to be aligned for this, which ours are. Some that MLX writes are not:
+<code>scripts/align.py</code> pads their header, once, instead of copying gigabytes of
+weights into memory at every start.</p>
+<h2>The KV cache is 16-bit, or 32-bit for checking</h2>
+<p>At 4,096 tokens the cache takes 0.47 GB in 16-bit floats and twice that in 32-bit.
+The 32-bit one stays because the reference uses 32-bit floats throughout, so
+<code>ember verify</code> needs it for a tight tolerance.</p>
+<h2>One hand-vectorised loop</h2>
+<p>The multiply loop in <a href="src-ops-rs.html"><code>ops.rs</code></a> uses the vector types in <a href="src-simd-rs.html"><code>simd.rs</code></a>. As a plain loop,
+its speed changed by up to ten times with the code around it. Everything else is
+left to the compiler.</p>
+<h2>Dependencies</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Crate</th>
+<th>Why not our own</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rayon</code></td>
+<td>A correct work-stealing thread pool needs a lot of unsafe code. Replace it if profiling shows that handing out work costs much.</td>
+</tr>
+<tr>
+<td><code>serde_json</code></td>
+<td>Only for reading model files.</td>
+</tr>
+<tr>
+<td><code>memmap2</code>, <code>libc</code></td>
+<td>Thin wrappers over system calls.</td>
+</tr>
+<tr>
+<td><code>objc2</code>, <code>objc2-foundation</code>, <code>objc2-metal</code></td>
+<td>Generated bindings to Apple's interfaces, only on macOS.</td>
+</tr>
+<tr>
+<td><code>unicode-normalization</code>, <code>unicode-properties</code></td>
+<td>Unicode data tables that the tokeniser needs.</td>
+</tr>
+</tbody>
+</table></div>
+<p>There is no regular-expression engine. The tokeniser's split pattern is
+hand-written and refuses to load a tokeniser that uses a different one.</p>
+
+
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

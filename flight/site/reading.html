@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Papers and manuals · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html" aria-current="page"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>Papers and manuals</h1><p>All of these are on this Mac. If you read one, make it the third: it is short, and you can see its idea in the code.</p><ul class="reading"><li><a href="../../reference/reading/attention-is-all-you-need.pdf">Attention Is All You Need</a> <small>15 pages</small><p>Where the transformer comes from. Read sections 3.1 and 3.2 next to part 2.</p></li><li><a href="../../reference/reading/rope.pdf">RoFormer: Rotary Position Embedding</a> <small>14 pages</small><p>Why turning queries and keys encodes distance. Section 3 goes with <code>rotate</code>.</p></li><li><a href="../../reference/reading/grouped-query-attention.pdf">GQA: Grouped-Query Attention</a> <small>7 pages</small><p>Why several query heads share keys and values. Short, and explains the cache size in part 3.</p></li><li><a href="../../reference/reading/gptq.pdf">GPTQ: Post-Training Quantization</a> <small>16 pages</small><p>Another way to quantise. Ember tried it: see “What did not help” in the quantisation notes.</p></li><li><a href="../../reference/reading/speculative-decoding.pdf">Fast Inference via Speculative Decoding</a> <small>13 pages</small><p>The general form of part 6, where a small model makes the guesses.</p></li><li><a href="../../reference/reading/qwen3.pdf">Qwen3 Technical Report</a> <small>35 pages</small><p>The models that you are running.</p></li><li><a href="../../reference/reading/metal-shading-language.pdf">Metal Shading Language Specification</a> <small>383 pages</small><p>A reference, not a read. Look up what you meet in <code>kernels.metal</code>.</p></li></ul><p>For Rust itself, run <code>rustup doc</code>: it opens the standard library and the Rust book from your own disk.</p>
+
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

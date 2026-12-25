@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Source code · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html" aria-current="page"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>Source code</h1><h2>The model</h2><ul class='files'><li><a href="src-model-rs.html"><code>src/model.rs</code></a> <small>364 lines</small><p>The Qwen3 model: what to compute, in terms of the operations of a [`Backend`]</p></li><li><a href="src-backend-rs.html"><code>src/backend.rs</code></a> <small>86 lines</small><p>What a model needs from the hardware it runs on</p></li><li><a href="src-cache-rs.html"><code>src/cache.rs</code></a> <small>30 lines</small><p>The KV cache: every position&#x27;s keys and values, for every layer</p></li><li><a href="src-config-rs.html"><code>src/config.rs</code></a> <small>203 lines</small><p>Reads the parts of a Hugging Face `config.json` that Ember needs</p></li></ul><h2>CPU</h2><ul class='files'><li><a href="src-cpu-rs.html"><code>src/cpu.rs</code></a> <small>156 lines</small><p>The CPU backend: the reference for every other one</p></li><li><a href="src-ops-rs.html"><code>src/ops.rs</code></a> <small>444 lines</small><p>CPU kernels</p></li><li><a href="src-simd-rs.html"><code>src/simd.rs</code></a> <small>115 lines</small><p>Sixteen f32 lanes that are certain to stay in vector registers</p></li><li><a href="src-tensor-rs.html"><code>src/tensor.rs</code></a> <small>297 lines</small><p>Weight storage</p></li></ul><h2>GPU</h2><ul class='files'><li><a href="src-metal-rs.html"><code>src/metal.rs</code></a> <small>769 lines</small><p>The Metal backend</p></li><li><a href="src-kernels-metal.html"><code>src/kernels.metal</code></a> <small>622 lines</small><p>The Metal kernels</p></li></ul><h2>Text in, text out</h2><ul class='files'><li><a href="src-tokenizer-rs.html"><code>src/tokenizer.rs</code></a> <small>444 lines</small><p>The byte-level BPE tokeniser that Qwen models use, read from a Hugging Face `tokenizer.json`</p></li><li><a href="src-main-rs.html"><code>src/main.rs</code></a> <small>436 lines</small><p>The `ember` command-line tool</p></li></ul><h2>4-bit weights</h2><ul class='files'><li><a href="src-quantise-rs.html"><code>src/quantise.rs</code></a> <small>277 lines</small><p>Turns a bf16 checkpoint into a 4-bit one, in the layout that MLX uses</p></li><li><a href="src-perplexity-rs.html"><code>src/perplexity.rs</code></a> <small>50 lines</small><p>Measures how well a model predicts a text</p></li></ul><h2>Files and checks</h2><ul class='files'><li><a href="src-safetensors-rs.html"><code>src/safetensors.rs</code></a> <small>263 lines</small><p>Reads tensors from a memory-mapped safetensors file</p></li><li><a href="src-verify-rs.html"><code>src/verify.rs</code></a> <small>342 lines</small><p>Compares a model&#x27;s output with a trusted reference</p></li><li><a href="src-bench-rs.html"><code>src/bench.rs</code></a> <small>102 lines</small><p>Measures speed and peak memory</p></li><li><a href="src-session-rs.html"><code>src/session.rs</code></a> <small>163 lines</small><p>Replays a recorded conversation, to measure what each turn costs</p></li><li><a href="src-memory-rs.html"><code>src/memory.rs</code></a> <small>49 lines</small><p>Peak memory use of this process, as the operating system counts it</p></li><li><a href="tests-tiny-rs.html"><code>tests/tiny.rs</code></a> <small>231 lines</small><p>Checks the whole engine on a tiny random model with Qwen3&#x27;s structure</p></li></ul><h2>Examples</h2><ul class='files'><li><a href="examples-chat-rs.html"><code>examples/chat.rs</code></a> <small>149 lines</small><p>A chat with a Qwen3 model in the terminal, keeping the KV cache between turns</p></li><li><a href="examples-sampling-mod-rs.html"><code>examples/sampling/mod.rs</code></a> <small>60 lines</small><p>Choosing the next token, shared by the examples</p></li><li><a href="examples-peek-rs.html"><code>examples/peek.rs</code></a> <small>64 lines</small><p>Shows how a model reads a prompt: its tokens, and what it expects after each</p></li><li><a href="examples-lens-rs.html"><code>examples/lens.rs</code></a> <small>84 lines</small><p>Shows a prediction taking shape: what the model would say after the last token of a prompt if it stopped at each layer</p></li><li><a href="examples-worker-rs.html"><code>examples/worker.rs</code></a> <small>159 lines</small><p>Runs a model for flight/app.py, which talks to it in lines of JSON</p></li></ul><h2>Solutions (spoilers)</h2><ul class='files'><li><a href="flight-solutions-lookup-rs.html"><code>flight/solutions/lookup.rs</code></a> <small>129 lines</small><p>A solution to the prompt lookup exercise in flight/README.md</p></li><li><a href="flight-solutions-top-p-patch.html"><code>flight/solutions/top_p.patch</code></a> <small>63 lines</small><p></p></li></ul>
+
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

@@ -1,0 +1,45 @@
+.learn { overflow-y: auto; padding: 52px 48px 96px; }
+.learn article { max-width: 720px; margin: 0 auto; font: 18px/1.65 var(--prose); }
+.learn.code article { max-width: 1000px; }
+.learn h1 { margin: 0 0 20px; font: 600 36px/1.15 var(--display); letter-spacing: -.015em; text-wrap: balance; }
+.learn h2 { margin: 44px 0 10px; font: 600 23px/1.3 var(--display); }
+.learn .part { margin: 0 0 6px; color: var(--soft); font: 14px/1.5 var(--ui); }
+.learn li { margin: 5px 0; }
+.learn hr { display: none; }
+.learn code { overflow-wrap: anywhere; }
+.wide { overflow-x: auto; margin: 18px 0; }
+table { border-collapse: collapse; width: 100%; font: 14.5px/1.5 var(--ui); }
+th { text-align: left; font-weight: 600; color: var(--soft); }
+th, td { padding: 9px 14px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 30px 0; font: 500 15.5px/1.4 var(--ui); }
+.cards a { display: flex; gap: 12px; align-items: baseline; padding: 14px 16px; color: var(--text);
+           border: 1px solid var(--line); border-radius: 10px; text-decoration: none; }
+.cards a:hover { border-color: var(--accent); }
+.cards b { color: var(--accent); font: 600 20px/1 var(--display); }
+.cards .is-done { background: var(--tint); }
+figure { margin: 28px 0; }
+figure svg { width: 100%; height: auto; }
+figure text { fill: var(--text); font: 14px var(--ui); }
+figure .name text { text-anchor: middle; }
+figure .small { fill: var(--soft); font-size: 13px; }
+figure .group { fill: var(--panel); stroke: var(--line); }
+figure .box rect, figure .box circle { fill: var(--raised); stroke: var(--soft); }
+figure .wire path { fill: none; stroke: var(--soft); stroke-width: 1.5; marker-end: url(#tip); }
+figure .kept { fill: var(--line); }
+figure .new { fill: var(--accent); }
+figcaption { color: var(--soft); font: 14px/1.5 var(--ui); }
+.reading, .files { list-style: none; padding: 0; }
+.reading li, .files li { padding: 12px 0; margin: 0; border-bottom: 1px solid var(--line); }
+.reading p, .files p { margin: 3px 0 0; color: var(--soft); font: 15px/1.5 var(--ui); }
+.learn small { color: var(--soft); font: 13px var(--ui); margin-left: 6px; }
+.learn footer { display: flex; justify-content: space-between; align-items: center; gap: 16px;
+                margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); font: 500 15px var(--ui); }
+.done { padding: 8px 14px; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; }
+.done[aria-pressed="true"] { background: var(--tint); color: var(--accent); border-color: var(--accent); }
+.source { margin: 20px 0; padding: 14px 0; overflow-x: auto; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 9px; font: 13px/1.6 var(--mono); }
+.source .line { display: inline-block; min-width: 100%; padding-right: 16px; }
+.source .line:target { background: var(--tint); }
+.source .line > a { display: inline-block; width: 52px; padding-right: 16px; text-align: right;
+                    color: var(--soft); text-decoration: none; user-select: none; }
+@media (max-width: 820px) { .learn { padding: 28px 20px 60px; } .cards { grid-template-columns: 1fr; } }

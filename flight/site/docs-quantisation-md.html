@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>4-bit weights · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html" aria-current="page"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>4-bit weights</h1>
+<p><code>ember quantise</code> turns a bf16 checkpoint into a 4-bit one. For Qwen3-0.6B the
+files shrink from 1.2 GB (without the output matrix, which duplicates the
+embeddings) to 384 MB.</p>
+<h2>Format</h2>
+<p>Every matrix is quantised, embeddings included. In each row, every 32 weights
+share a scale and a bias in 16-bit floats, and a weight is <code>code * scale + bias</code>
+for a 4-bit code. That is 5 bits per weight. Normalisation weights stay in 16-bit
+floats. The file layout is the one MLX uses, so mlx-lm 0.32.2 loads
+Ember's file as it is, and the two engines can be compared on identical weights.</p>
+<p>The scale and bias of a group minimise its squared error, with each weight's error
+counted in proportion to the mean square of the input that it multiplies. Those
+means come from running the model on <code>scripts/calibration.txt</code>, about 13,000
+tokens from the WikiText-2 training set (Wikipedia text, CC BY-SA). Counting errors
+this way mattered more than any other choice.</p>
+<p>The engine unpacks each row to f32 and multiplies as before. It does not round
+activations to 8 bits as llama.cpp does on the CPU: that would be faster here, but
+Metal will not do it, and this path is the reference for Metal.</p>
+<h2>Quality</h2>
+<p>Perplexity, lower is better. Both engines score the same token ids in the same
+non-overlapping windows of 1,024 tokens, each from an empty 16-bit cache. The files
+have no duplicated output matrix in either engine.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Size</th>
+<th>WikiText-2 test, 32 windows</th>
+<th>Source code, 12 windows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Full precision (llama.cpp)</td>
+<td>1,198 MB</td>
+<td>22.85</td>
+<td>5.80</td>
+</tr>
+<tr>
+<td><strong>Ember 4-bit</strong></td>
+<td><strong>384 MB</strong></td>
+<td><strong>24.13</strong></td>
+<td><strong>6.13</strong></td>
+</tr>
+<tr>
+<td>llama.cpp Q4_0</td>
+<td>382 MB</td>
+<td>26.15</td>
+<td></td>
+</tr>
+<tr>
+<td>llama.cpp Q4_K_S</td>
+<td>383 MB</td>
+<td>25.91</td>
+<td></td>
+</tr>
+<tr>
+<td>llama.cpp Q4_K_M</td>
+<td>397 MB</td>
+<td>25.05</td>
+<td>6.19</td>
+</tr>
+<tr>
+<td>llama.cpp Q4_0, calibrated</td>
+<td>382 MB</td>
+<td>24.45</td>
+<td>6.15</td>
+</tr>
+<tr>
+<td>llama.cpp Q4_K_S, calibrated</td>
+<td>383 MB</td>
+<td>23.96</td>
+<td>6.25</td>
+</tr>
+<tr>
+<td>llama.cpp Q4_K_M, calibrated</td>
+<td>397 MB</td>
+<td>23.74</td>
+<td>6.20</td>
+</tr>
+</tbody>
+</table></div>
+<p>&quot;Calibrated&quot; means quantised with an importance matrix from the same calibration
+text. Ember beats llama.cpp's standard 4-bit versions on both texts. Against the
+calibrated ones the picture is mixed: on WikiText, Q4_K_S at the same size is 0.7%
+better and Q4_K_M 1.6% better, by more than the noise, while on code Ember is
+ahead of all three. The code result rests on few tokens from two files.</p>
+<p>llama.cpp was commit <code>5090ef2</code>, on the CPU.</p>
+<h2>Correctness</h2>
+<p><code>scripts/dequantise.py</code> turns the 4-bit file back into 32-bit weights, which
+Transformers can run. Against a reference recorded from those, Ember's 4-bit path
+passes all 11 prompts of the <a href="docs-correctness-md.html">correctness check</a>: logits within
+0.00015, 256 identical greedy tokens each, and equal output with the cache on and
+off. <code>cargo test</code> repeats this on a tiny model. The check uses a 32-bit cache, as
+the reference does.</p>
+<h2>What did not help</h2>
+<p>Measured on 12 windows of WikiText, where full precision scores 23.06:</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Variant</th>
+<th>Size</th>
+<th>Perplexity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chosen: groups of 32, scale and bias, weighted</td>
+<td>372 MB</td>
+<td>24.2</td>
+</tr>
+<tr>
+<td>Scale only, groups of 32, weighted</td>
+<td>335 MB</td>
+<td>25.0</td>
+</tr>
+<tr>
+<td>6-bit embeddings, slightly different weighting</td>
+<td>402 MB</td>
+<td>24.2</td>
+</tr>
+<tr>
+<td>Passing each column's rounding error on to later columns (GPTQ)</td>
+<td>372 MB</td>
+<td>24.3</td>
+</tr>
+</tbody>
+</table></div>
+<p>Quantising the embeddings to 4 bits costs only about 1% of perplexity and saves
+200 MB, so they are not a special case.</p>
+<h2>Memory</h2>
+<p>At a context of 4,096 tokens the peak is 854 MB on x86-64 Linux, all of it
+counted: 373 MB of weights, 470 MB of 16-bit KV cache and about 10 MB of buffers.</p>
+<h2>Repeat it</h2>
+<div class="block"><pre tabindex="0"><code>target/release/ember<span class="w"> </span>quantise<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--calibration<span class="w"> </span>scripts/calibration.txt<span class="w"> </span>--out<span class="w"> </span>models/Qwen3-0.6B-4bit
+python<span class="w"> </span>scripts/wikitext.py<span class="w"> </span>wikitext2-test.txt
+target/release/ember<span class="w"> </span>perplexity<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B-4bit<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--text<span class="w"> </span>wikitext2-test.txt<span class="w"> </span>--windows<span class="w"> </span><span class="m">32</span>
+</code></pre></div>
+<p>For llama.cpp, <code>scripts/token_ids.py</code> writes the token ids and
+<code>scripts/llama_losses.cpp</code> scores them; both files say how to run them.</p>
+
+
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

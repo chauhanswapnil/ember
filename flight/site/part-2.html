@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Inside the model · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html" aria-current="page"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<p class="part">Part 2 of 7</p><h1>Inside the model</h1><p><strong>Read</strong> <a href="src-model-rs.html"><code>src/model.rs</code></a> from the bottom up: <code>feed_forward</code>, <code>attend</code>,
+<code>hidden_states</code>, <code>run</code>. These are the whole of Qwen3, in one page of code. For
+each token a vector of 1,024 numbers <code>x</code> flows through 28 layers, and each layer
+does</p>
+<div class="block"><pre tabindex="0"><code>x = x + attention(norm(x))       tokens look at earlier tokens
+x = x + feed_forward(norm(x))    each token is processed on its own
+</code></pre></div>
+<p>At the end, <code>x</code> is compared with every row of the embedding matrix, and that gives
+the logits.</p>
+<p><figure><svg viewBox="0 0 720 176" role="img" aria-label="In each of 28 layers, x goes
+through attention and is added back, then through feed-forward and is added back">
+<defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7"
+orient="auto"><path d="M0 0 8 4 0 8Z" fill="var(--soft)"/></marker></defs>
+<rect class="group" x="112" y="10" width="474" height="156" rx="12"/>
+<text class="small" x="128" y="32">one layer, 28 times</text>
+<g class="wire"><path d="M84 128H280"/><path d="M302 128H506"/><path d="M528 128H616"/>
+<path d="M136 128V76H162"/><path d="M270 76H291V116"/><path d="M362 128V76H388"/>
+<path d="M496 76H517V116"/></g>
+<g class="box"><rect x="16" y="106" width="68" height="44" rx="8"/><rect x="164" y="54" width="106"
+height="44" rx="8"/><rect x="390" y="54" width="106" height="44" rx="8"/><rect x="618" y="106"
+width="86" height="44" rx="8"/><circle cx="291" cy="128" r="11"/><circle cx="517" cy="128" r="11"/></g>
+<g class="name"><text x="50" y="133">token</text><text x="217" y="81">attention</text>
+<text x="443" y="81">feed-forward</text><text x="661" y="133">logits</text>
+<text x="291" y="133">+</text><text x="517" y="133">+</text></g></svg>
+<figcaption>Each block adds to <code>x</code> and never replaces it. That is why
+<code>lens</code> can read an unfinished answer in the middle.</figcaption></figure>Then read <code>attention</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a>. In words: every token makes a <em>query</em>, a
+<em>key</em> and a <em>value</em>. A query's dot products with all earlier keys, after softmax,
+say how much of each earlier value to add up. Three details to find in the code:</p>
+<ul>
+<li><strong>Heads.</strong> This happens 16 times in parallel with vectors of 128 numbers. Pairs
+of query heads share keys and values (<em>grouped-query attention</em>), so there are
+only 8 key-value heads.</li>
+<li><strong>Rotation</strong> (<em>RoPE</em>). <code>rotate</code> turns queries and keys by an angle that depends
+on their position. The dot product then depends on the distance between tokens.</li>
+<li><strong>Causality.</strong> <code>visible</code> stops a token from looking ahead.</li>
+</ul>
+<p><strong>Run</strong></p>
+<div class="block"><pre tabindex="0"><code>cargo<span class="w"> </span>run<span class="w"> </span>--release<span class="w"> </span>--offline<span class="w"> </span>--example<span class="w"> </span>lens<span class="w"> </span>--<span class="w"> </span>models/Qwen3-0.6B-4bit<span class="w"> </span><span class="s2">"The capital of France is"</span>
+</code></pre></div>
+<p><code>lens</code> turns the unfinished <code>x</code> in each layer into guesses. Early layers guess
+common words. &quot; Paris&quot; shows up only in the last few of the 28. Between them, this
+model favours &quot;____&quot;: it has seen many quizzes with a blank to fill in. Try
+sentences where the answer should be easy, and see if it settles earlier.</p>
+<p><strong>Break it.</strong> This is the best way to learn what each part is for. Make one
+change, run <code>peek</code> with the sentence from part 1 and <code>ember generate</code>, on the
+CPU, then undo it with <code>git checkout -- src</code>. Predict the result first.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Change</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No positions: comment out the <code>ops::rotate</code> line in <code>prepare_heads</code></td>
+<td><a href="src-cpu-rs.html"><code>src/cpu.rs</code></a></td>
+</tr>
+<tr>
+<td>Look ahead: <code>let visible = last_position;</code></td>
+<td><code>attention</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a></td>
+</tr>
+<tr>
+<td>No scaling: <code>let scale = 1.0;</code></td>
+<td><code>attention</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a></td>
+</tr>
+</tbody>
+</table></div>
+<div class="block"><pre tabindex="0"><code>cargo<span class="w"> </span>run<span class="w"> </span>--release<span class="w"> </span>--offline<span class="w"> </span>--<span class="w"> </span>generate<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B-4bit<span class="w"> </span>--max-tokens<span class="w"> </span><span class="m">25</span><span class="w"> </span>--prompt<span class="w"> </span><span class="s2">"The capital of France is"</span>
+</code></pre></div>
+<p>What I saw is under &quot;Answers&quot;. Then run
+<code>cargo test --release --offline --test tiny</code> with one of them still in place, to
+see how the tests catch it.</p>
+
+<footer><button class="done" data-part="part-2.html">Mark as done</button><a href="part-3.html">Next: The KV cache, and why prompts are fast and replies slow</a></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Correctness · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html" aria-current="page"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>Correctness</h1>
+<p>Ember's CPU engine matches Hugging Face Transformers on Qwen3-0.6B. Checked on
+2026-12-25 on x86-64 Linux; see <a href="docs-baseline-md.html">baseline.md</a> for the Macs.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Token ids, 11 prompts</td>
+<td>identical</td>
+</tr>
+<tr>
+<td>Logits at all 481 prompt positions, whole vocabulary</td>
+<td>within 0.00012</td>
+</tr>
+<tr>
+<td>Greedy output, 256 tokens for each of 11 prompts</td>
+<td>identical, no near-ties</td>
+</tr>
+<tr>
+<td>Reference's top two logits at each greedy step</td>
+<td>within 0.00015</td>
+</tr>
+<tr>
+<td>KV cache on and off</td>
+<td>equal bit for bit</td>
+</tr>
+</tbody>
+</table></div>
+<p>The reference is Transformers 5.27.1 with PyTorch 2.16.0, in 32-bit floats with
+the plain (&quot;eager&quot;) attention code. The prompts are in
+scripts/prompts.json and cover prose, code, seven
+languages, awkward Unicode and white space, and the chat and tool-call formats.</p>
+<h2>Tolerance</h2>
+<p>Two correct 32-bit implementations differ, because they round in a different
+order. To see by how much, <code>scripts/reference.py --rounding</code> runs Transformers in
+64-bit floats as well: its own 32-bit logits are up to 0.00011 away. The
+tolerance is about four times that, 0.0005, and was fixed before Ember was
+compared. The smallest gap between the top two logits in any of the 2,816 greedy
+steps is 0.0033, so no step is close enough to count as a near-tie.</p>
+<p>If greedy output does differ, the check passes only if the reference's top two
+logits at the first difference are within the tolerance and Ember took the
+runner-up.</p>
+<h2>Cache on and off</h2>
+<p>With the cache off, the whole sequence runs in one pass and nothing is reused.
+The results are equal rather than just close because Ember's kernels add numbers
+up in an order that does not depend on how many tokens run together or on the
+number of threads. Keep it that way: it turns &quot;are these close enough?&quot; into a
+yes-or-no question.</p>
+<h2>Metal</h2>
+<p>The GPU adds numbers in a different order for one token than for many, and rounds
+<code>exp</code> differently from the CPU. So it cannot be equal bit for bit, and its checks
+have limits of their own:</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Cache</th>
+<th>Logits against the reference</th>
+<th>Cache on against off</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>32-bit</td>
+<td>0.0005, as for the CPU</td>
+<td>0.002</td>
+</tr>
+<tr>
+<td>16-bit</td>
+<td>0.05</td>
+<td>0.1</td>
+</tr>
+</tbody>
+</table></div>
+<p>The first is unchanged. The other three were set after the first run on a GPU
+failed the limit of 0.0005, once we knew why:</p>
+<ul>
+<li><strong>Cache on and off.</strong> This check covers every logit at every generated position,
+and a few positions are far more sensitive than the rest. At one of them,
+Transformers' own output moves by 0.0007 when its cache is switched on. The
+largest difference on Metal was 0.001. The limit is three times what
+Transformers does.</li>
+<li><strong>16-bit cache.</strong> A tiny difference before rounding can move a cached value to
+the next 16-bit step, which is thousands of times larger. Changing the CPU's
+cached values by a millionth moves its own logits by up to 0.019, and by 0.036
+with the cache on against off. Metal's differences were 0.018 and 0.045. The
+limits are about three times the CPU's figures.</li>
+</ul>
+<p>The 32-bit check is the one that shows the kernels are right.</p>
+<h2>Tokeniser</h2>
+<p>Beyond the prompts, Ember agrees with the <code>tokenizers</code> library, using Qwen3's own
+vocabulary, on every assigned Unicode character and on 150,000 random mixtures of
+scripts, symbols, white space and special tokens. The one known difference is in
+where text is split around characters added after Unicode 15.1, which the library
+does not know. It changed no token ids in that test.</p>
+<h2>Repeat it</h2>
+<div class="block"><pre tabindex="0"><code>scripts/download_model.sh
+cargo<span class="w"> </span>build<span class="w"> </span>--release
+target/release/ember<span class="w"> </span>verify<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B<span class="w"> </span>--reference<span class="w"> </span>tests/fixtures/Qwen3-0.6B
+</code></pre></div>
+<p>The committed reference holds every 512th logit, to keep it small. The table above
+comes from a full one, which takes about 10 minutes and 300 MB to record:</p>
+<div class="block"><pre tabindex="0"><code>pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </span>scripts/requirements.txt
+python<span class="w"> </span>scripts/reference.py<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B<span class="w"> </span>--out<span class="w"> </span>reference/Qwen3-0.6B<span class="w"> </span>--rounding
+</code></pre></div>
+<p><code>cargo test</code> runs the same checks on a tiny random model with Qwen3's structure,
+so it needs no download.</p>
+
+
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

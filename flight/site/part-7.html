@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Open problems · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html" aria-current="page"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<p class="part">Part 7 of 7</p><h1>Open problems</h1><p>No solutions here. These are real gaps in Ember.</p>
+<ul>
+<li><strong>Faster 4-bit on the CPU.</strong> For one token, <code>linear</code> unpacks each row to f32 and
+then multiplies. Instead, sum <code>code * x</code> per group, then apply the scale once,
+and the bias to the sum of <code>x</code>: see <code>multiply</code> in <a href="src-kernels-metal.html"><code>kernels.metal</code></a> for the same
+idea. Measure with <code>bench</code>. Then run the tests: the cache on/off test should now
+fail. Why, and what would you give up to accept that?</li>
+<li><strong>Compare engines.</strong> MLX runs on Ember's own weights:
+<code>reference/engines/mlx/bin/python -m mlx_lm.benchmark --model models/Qwen3-0.6B-4bit -p 3968 -g 128</code>.
+Where is Ember behind, on prompts or on replies? What does <code>profile</code> say?</li>
+<li><strong>Your own viewer.</strong> Print which earlier tokens a head attends to. Start from
+<code>scores</code> in <code>attention</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a>. Some heads look at the previous token,
+some at the first one, and some find earlier copies of the current word.</li>
+<li><strong>Another cache.</strong> With <code>--cache-bits 32</code> against 16, how much do perplexity and
+memory change? What would an 8-bit cache need?</li>
+</ul>
+<p>Note down what you find, with the numbers and the commands. It is worth bringing
+back.</p>
+
+<footer><button class="done" data-part="part-7.html">Mark as done</button><a href="answers.html">Answers</a></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Build a real speed-up: prompt lookup · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html" aria-current="page"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<p class="part">Part 6 of 7</p><h1>Build a real speed-up: prompt lookup</h1><p>Replies often repeat parts of the prompt: code being edited, names, quotes. So
+guess that they will, and check many guesses in one pass, which costs little more
+than one token (part 3 says why).</p>
+<ol>
+<li>Take the last 3 tokens. Find where they last occurred earlier in the text.</li>
+<li>Take the 8 tokens that followed there as a guess.</li>
+<li>Run the newest token and the guesses in one <code>forward</code> with <code>Logits::All</code>.</li>
+<li>Row <code>i</code> says what follows token <code>i</code>. Keep guesses for as long as they equal the
+model's own choice, plus the one token after them that the model chose.</li>
+<li><code>cache.truncate</code> to forget the wrong guesses.</li>
+</ol>
+<p>Write it as a new file <code>examples/lookup.rs</code>.</p>
+<p><strong>Done when</strong> greedy output on the CPU is identical to plain generation, token for
+token, and there are fewer passes. The mistake everyone makes is being off by one
+in step 4 or 5, and &quot;identical&quot; catches it.</p>
+<p>Solution: <a href="flight-solutions-lookup-rs.html"><code>flight/solutions/lookup.rs</code></a>, and to run it:</p>
+<div class="block"><pre tabindex="0"><code>cargo<span class="w"> </span>run<span class="w"> </span>--release<span class="w"> </span>--offline<span class="w"> </span>--example<span class="w"> </span>solution-lookup<span class="w"> </span>--<span class="w"> </span>cpu<span class="w">   </span>models/Qwen3-0.6B-4bit
+cargo<span class="w"> </span>run<span class="w"> </span>--release<span class="w"> </span>--offline<span class="w"> </span>--example<span class="w"> </span>solution-lookup<span class="w"> </span>--<span class="w"> </span>metal<span class="w"> </span>models/Qwen3-0.6B-4bit
+</code></pre></div>
+<p>Then experiment: how do 2 or 5 matching tokens do? 4 or 16 guesses? A prompt whose
+reply repeats nothing? With a small model making the guesses instead of a lookup,
+this is <em>speculative decoding</em>.</p>
+
+<footer><button class="done" data-part="part-6.html">Mark as done</button><a href="part-7.html">Next: Open problems</a></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>
