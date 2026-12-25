@@ -39,8 +39,12 @@ const LANES: usize = 32;
 const ROW_MULTIPLE: usize = 16;
 
 /// SIMD-groups in a threadgroup of `attend_one`, times the heads that it computes.
-/// Together they fill half of the 32 KB of threadgroup memory.
-const ATTENTION_SIMDGROUPS: usize = 32;
+/// More are faster. With 128 values per head these take 28 KB of threadgroup
+/// memory, and the limit is 32 KB.
+const ATTENTION_SIMDGROUPS: usize = 56;
+
+/// Metal allows 1,024 threads in a threadgroup.
+const MAX_SIMDGROUPS: usize = 32;
 
 /// The GPU gets work after this many kernels, instead of waiting for the whole
 /// pass to be recorded.
@@ -329,6 +333,12 @@ impl Metal {
                     encoder
                 }
             };
+            // Metal only checks this when its validation layer is on.
+            assert!(
+                dispatch.scratch.iter().sum::<usize>() <= self.device.maxThreadgroupMemoryLength(),
+                "{} asks for too much threadgroup memory",
+                dispatch.kernel
+            );
             encode(&encoder, &self.pipelines[dispatch.kernel], &dispatch);
             work.kernels += 1;
             if work.kernels == KERNELS_PER_COMMAND_BUFFER {
@@ -699,7 +709,7 @@ impl Backend for Metal {
         let head_bytes = head_dim * size_of::<f32>();
         let (kernel, scratch, grid) = if tokens == 1 {
             let sharing = heads / kv_heads;
-            let simdgroups = ATTENTION_SIMDGROUPS / sharing;
+            let simdgroups = (ATTENTION_SIMDGROUPS / sharing).min(MAX_SIMDGROUPS);
             let scratch = [
                 simdgroups * sharing * head_bytes,
                 simdgroups * size_of::<[[f32; 4]; 2]>(),
