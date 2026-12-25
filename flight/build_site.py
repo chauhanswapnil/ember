@@ -84,7 +84,7 @@ def cache_figure():
     for row in range(5):
         for col in range(5):
             if col <= row:
-                kind = "new" if row == 4 and col == 4 else "kept"
+                kind = "new" if row == col else "kept"
                 cells.append(
                     f'<rect class="{kind}" x="{110 + col * 46}" y="{34 + row * 26}" '
                     'width="40" height="20" rx="4"/>'

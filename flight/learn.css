@@ -3,6 +3,8 @@
 .learn.code article { max-width: 1000px; }
 .learn h1 { margin: 0 0 20px; font: 600 36px/1.15 var(--display); letter-spacing: -.015em; text-wrap: balance; }
 .learn h2 { margin: 44px 0 10px; font: 600 23px/1.3 var(--display); }
+.learn h1 code { padding: 0; background: none; font-size: .8em; }
+.learn .block pre { white-space: pre-wrap; padding-right: 74px; }
 .learn .part { margin: 0 0 6px; color: var(--soft); font: 14px/1.5 var(--ui); }
 .learn li { margin: 5px 0; }
 .learn hr { display: none; }

@@ -27,6 +27,8 @@
 <a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
 <a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
 <a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
 <a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
 </nav>
 <main class="learn "><article>
@@ -39,7 +41,8 @@ idea. Measure with <code>bench</code>. Then run the tests: the cache on/off test
 fail. Why, and what would you give up to accept that?</li>
 <li><strong>Compare engines.</strong> MLX runs on Ember's own weights:
 <code>reference/engines/mlx/bin/python -m mlx_lm.benchmark --model models/Qwen3-0.6B-4bit -p 3968 -g 128</code>.
-Where is Ember behind, on prompts or on replies? What does <code>profile</code> say?</li>
+Where is Ember behind, on prompts or on replies? What does <code>profile</code> say?
+<a href="docs-metal-md.html"><code>docs/metal.md</code></a> has our own measurements and <a href="docs-session-md.html"><code>docs/session.md</code></a> what we would try next.</li>
 <li><strong>Your own viewer.</strong> Print which earlier tokens a head attends to. Start from
 <code>scores</code> in <code>attention</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a>. Some heads look at the previous token,
 some at the first one, and some find earlier copies of the current word.</li>

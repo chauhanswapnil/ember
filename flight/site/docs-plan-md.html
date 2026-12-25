@@ -27,6 +27,8 @@
 <a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
 <a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
 <a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
 <a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
 </nav>
 <main class="learn "><article>
@@ -34,6 +36,11 @@
 <p>The first model is Qwen3-0.6B. Development happens on an M4 MacBook Pro with
 16 GB; the low-power target is an M1 Mac mini with 8 GB. The public API is
 deliberately not designed yet.</p>
+<p>All four steps are done on the M4, apart from everything that asks for the M1: that
+machine is in use for other work, so its figures are missing. Results:
+<a href="docs-correctness-md.html">correctness</a>, <a href="docs-baseline-md.html">baseline</a>,
+<a href="docs-quantisation-md.html">quantisation</a>, <a href="docs-metal-md.html">Metal</a> and <a href="docs-session-md.html">the long
+session</a>.</p>
 <h2>1. Correct on the CPU, then a baseline</h2>
 <p>Load Qwen3-0.6B, tokenise and generate, with a KV cache, checked against Hugging
 Face Transformers in 32-bit floats. Done when:</p>

@@ -27,6 +27,8 @@
 <a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
 <a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
 <a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
 <a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
 </nav>
 <main class="learn "><article>
@@ -42,7 +44,8 @@ cargo<span class="w"> </span>build<span class="w"> </span>--release<span class="
 <div class="block"><pre tabindex="0"><code>git<span class="w"> </span>switch<span class="w"> </span>-c<span class="w"> </span>try-something
 git<span class="w"> </span>checkout<span class="w"> </span>--<span class="w"> </span>src<span class="w">   </span><span class="c1"># throws away your changes to src/</span>
 </code></pre></div>
-<div class="cards"><a href="part-1.html" data-part="part-1.html"><b>1</b><span>What a language model does</span></a><a href="part-2.html" data-part="part-2.html"><b>2</b><span>Inside the model</span></a><a href="part-3.html" data-part="part-3.html"><b>3</b><span>The KV cache, and why prompts are fast and replies slow</span></a><a href="part-4.html" data-part="part-4.html"><b>4</b><span>Fewer bits</span></a><a href="part-5.html" data-part="part-5.html"><b>5</b><span>The GPU</span></a><a href="part-6.html" data-part="part-6.html"><b>6</b><span>Build a real speed-up: prompt lookup</span></a><a href="part-7.html" data-part="part-7.html"><b>7</b><span>Open problems</span></a></div><h2>What you have</h2><p>The easiest way in is a page in your browser, where you pick a model and chat:</p>
+<div class="cards"><a href="part-1.html" data-part="part-1.html"><b>1</b><span>What a language model does</span></a><a href="part-2.html" data-part="part-2.html"><b>2</b><span>Inside the model</span></a><a href="part-3.html" data-part="part-3.html"><b>3</b><span>The KV cache, and why prompts are fast and replies slow</span></a><a href="part-4.html" data-part="part-4.html"><b>4</b><span>Fewer bits</span></a><a href="part-5.html" data-part="part-5.html"><b>5</b><span>The GPU</span></a><a href="part-6.html" data-part="part-6.html"><b>6</b><span>Build a real speed-up: prompt lookup</span></a><a href="part-7.html" data-part="part-7.html"><b>7</b><span>Open problems</span></a></div><h2>What you have</h2><p>The easiest way in is a page in your browser. <strong>Chat</strong> has every model, and <strong>Learn</strong>
+has this guide with the source code and the papers:</p>
 <div class="block"><pre tabindex="0"><code>flight/start.sh<span class="w">       </span><span class="c1"># opens http://127.0.0.1:8090; Ctrl-C stops it</span>
 </code></pre></div>
 <p>It shows the speeds after each reply. Quit it before you measure anything, because

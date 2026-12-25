@@ -21,7 +21,8 @@ git checkout -- src   # throws away your changes to src/
 
 ## What you have
 
-The easiest way in is a page in your browser, where you pick a model and chat:
+The easiest way in is a page in your browser. **Chat** has every model, and **Learn**
+has this guide with the source code and the papers:
 
 ```sh
 flight/start.sh       # opens http://127.0.0.1:8090; Ctrl-C stops it
@@ -187,8 +188,8 @@ all tokens so far, and in the loop call `cache.truncate(0)` and run all of them.
 The text must stay the same. How does the time per token grow? Use the CPU, where
 the outputs are equal to the last bit.
 
-**In chat**, look at the line after each reply: "cached + new". The second message
-only processes what is new. Agents live or die by this: `ember session` replays a
+**In chat**, look at the line under each reply. The second message only reads what
+is new, and the rest comes from the cache. Agents live or die by this: `ember session` replays a
 recorded one.
 
 ```sh
@@ -319,6 +320,7 @@ No solutions here. These are real gaps in Ember.
 - **Compare engines.** MLX runs on Ember's own weights:
   `reference/engines/mlx/bin/python -m mlx_lm.benchmark --model models/Qwen3-0.6B-4bit -p 3968 -g 128`.
   Where is Ember behind, on prompts or on replies? What does `profile` say?
+  `docs/metal.md` has our own measurements and `docs/session.md` what we would try next.
 - **Your own viewer.** Print which earlier tokens a head attends to. Start from
   `scores` in `attention` in `src/ops.rs`. Some heads look at the previous token,
   some at the first one, and some find earlier copies of the current word.
