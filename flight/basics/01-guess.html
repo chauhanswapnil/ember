@@ -1,7 +1,9 @@
 <h1>A model guesses the next word</h1>
 <p>A <b>language model</b> is a program that does one thing: it looks at some text and guesses what comes next. ChatGPT, Claude and the models on this Mac all work this way.</p>
 <p>It doesn't give one answer. It gives every possible next piece of text a <b>chance</b>. Something then picks one, adds it to the text, and the model guesses again. A whole essay is that loop, repeated hundreds of times.</p>
-<p>Try it. This is the real Qwen3-0.6B on your Mac. Click a guess to add it.</p>
+<p>Press Play to see the loop:</p>
+<div class="visual" data-visual="loop"></div>
+<p>Now try it. This is the real Qwen3-0.6B on your Mac. Click a guess to add it.</p>
 <div class="visual" data-visual="guess"></div>
 <h2>Where do the guesses come from?</h2>
 <p>From <b>weights</b>: a long list of numbers. This model has 596 million of them. While it was being <b>trained</b>, it read an enormous amount of text and was corrected after each guess, by changing the weights a tiny bit. After a huge amount of text, the weights hold grammar, facts and habits.</p>

@@ -55,7 +55,9 @@
 <main class="learn "><article>
 <p class="part">Lesson 8 of 10</p><h1>Making it fit: memory and quantisation</h1>
 <p>Memory is made of <b>bits</b>, each a 0 or 1. Eight bits are a byte, and a gigabyte (GB) is a billion bytes. A weight is normally stored in 16 bits. So 596 million weights take about 1.2 GB, and a model with 9 billion takes 18 GB: too much for this Mac.</p>
-<p>The trick is to store each weight less precisely. This is <b>quantisation</b>. With 4 bits there are only 16 possible values, so each weight is moved to the nearest one. Try it on a few weights:</p>
+<p>The trick is to store each weight less precisely. This is <b>quantisation</b>. You know the effect from pictures with too few colours. Drag it down:</p>
+<div class="visual" data-visual="picture"></div>
+<p>With 4 bits there are only 16 possible values, so each weight is moved to the nearest one. Try it on a few weights:</p>
 <div class="visual" data-visual="bits"></div>
 <p>To lose less, Ember cuts the weights into groups of 32, and gives each group its own ruler: a start and a step size. The model gets three times smaller, and its guesses hardly change.</p>
 <h2>Will it fit?</h2>

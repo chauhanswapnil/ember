@@ -372,6 +372,8 @@ const VISUALS = {
           const cell = el(grid, "i");
           cell.style.gridArea = `${lane + 1} / ${start + i + 1}`;
           cell.style.background = colours[person];
+          cell.className = "appear";
+          cell.style.animationDelay = `${(start + i) * 130}ms`;
         }
       }
       for (let lane = 0; lane < lanes.length; lane++) for (let i = 0; i < end; i++) {
@@ -382,4 +384,181 @@ const VISUALS = {
     draw(0);
   },
 };
+// A picture in steps, with buttons to play it or to move through it by hand.
+function player(box, last, draw, pause = 900) {
+  const controls = el(box, "div", "controls");
+  let at = 0, timer = null;
+  const go = step => { at = Math.max(0, Math.min(last, step)); draw(at); };
+  const stop = () => { clearInterval(timer); timer = null; play.textContent = "Play"; };
+  const play = button(controls, "Play", () => {
+    if (timer) return stop();
+    if (at === last) go(0);
+    play.textContent = "Pause";
+    timer = setInterval(() => { go(at + 1); if (at === last) stop(); }, pause);
+  }, "main");
+  button(controls, "Back", () => { stop(); go(at - 1); });
+  button(controls, "Next", () => { stop(); go(at + 1); });
+  draw(0);
+}
+const boxed = (x, y, w, h, text, on, extra = "") =>
+  `<g class="fade" ${extra}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="${on ? "var(--accent)" : "var(--raised)"}" stroke="${on ? "var(--accent)" : "var(--line)"}"/>` +
+  `<text x="${x + w / 2}" y="${y + h / 2 + 5}" text-anchor="middle" ${on ? 'style="fill:var(--on-accent)"' : ""}>${text}</text></g>`;
+
+Object.assign(VISUALS, {
+  loop(box) {
+    const words = ["The", "sun", "is", "very", "bright", "today"];
+    const drawing = svg(box, "", 210), note = el(box, "p");
+    const stages = ["The text so far goes in.", "The model multiplies its way through all the weights.", "Out comes a chance for every token.", "One is picked and glued to the end. Then it starts again."];
+    player(box, 15, at => {
+      const stage = at % 4, count = 2 + Math.floor((at + 1) / 4);
+      drawing.innerHTML = [["Text", 10], ["Model", 185], ["Chances", 360], ["Pick one", 535]]
+        .map(([name, x], i) => boxed(x, 70, 130, 54, name, i === stage)).join("") +
+        [140, 315, 490].map(x => `<path d="M${x + 6} 97h30m-8 -6l8 6l-8 6" stroke="var(--soft)" stroke-width="2" fill="none"/>`).join("") +
+        `<path d="M600 130v28H75v-26m-6 8l6 -8l6 8" stroke="var(--soft)" stroke-width="2" fill="none"/>` +
+        words.slice(0, count).map((w, i) => boxed(10 + i * 92, 10, 84, 34, w, stage === 3 && i === count - 1)).join("") +
+        `<text x="340" y="190" text-anchor="middle">once around = one token</text>`;
+      note.textContent = stages[stage];
+    });
+  },
+
+  matrix(box) {
+    const table = [[2, 0, 1], [0, 3, 0], [1, 1, 1]], vector = [4, 1, 2];
+    const drawing = svg(box, "", 200), note = el(box, "p");
+    player(box, 3, at => {
+      const cell = (x, y, v, on) => boxed(x, y, 46, 40, v, on);
+      drawing.innerHTML = table.map((row, r) => row.map((v, c) => cell(60 + c * 52, 30 + r * 48, v, r === at)).join("")).join("") +
+        '<text x="240" y="104" class="big">×</text>' + vector.map((v, r) => cell(275, 30 + r * 48, v, at < 3)).join("") +
+        '<text x="352" y="104" class="big">=</text>' + table.map((row, r) => cell(395, 30 + r * 48, r <= at ? row.reduce((s, v, c) => s + v * vector[c], 0) : "?", r === at)).join("") +
+        '<text x="60" y="192">weights</text><text x="275" y="192">vector in</text><text x="395" y="192">vector out</text>';
+      note.textContent = at < 3 ? `Row ${at + 1}: ${table[at].map((v, c) => `${v}×${vector[c]}`).join(" + ")} = ${table[at].reduce((s, v, c) => s + v * vector[c], 0)}`
+        : "Three numbers went in, and three new ones came out. The model does this with tables of a thousand rows and more.";
+    }, 1500);
+  },
+
+  qkv(box) {
+    const words = ["dog", "bone", "it"], scores = [3, 1, .5], shares = softmax(scores), xs = [70, 270, 470];
+    const colours = ["#cf3d12", "#1c7fb8", "#2f8f4e"];
+    const drawing = svg(box, "", 300), note = el(box, "p");
+    const says = ["Three words. We follow \"it\", which wants to know what it stands for.", "Every word holds up a key, its label. \"it\" also makes a query, its question.",
+      "The query is compared with each key by a dot product. A better match gives a higher score.", "Softmax turns the scores into shares. Thicker line, larger share.",
+      "The values flow to \"it\" in those shares. Now \"it\" is mostly about the dog."];
+    player(box, 4, at => {
+      drawing.innerHTML = words.map((w, i) => {
+        const x = xs[i];
+        const line = at >= 2 ? `<path id="flow${i}" d="M${x + 70} 92C${x + 70} 170 340 150 340 ${215}" fill="none" stroke="${colours[i]}" opacity=".75" stroke-width="${at >= 3 ? 2 + shares[i] * 20 : 2}"/>` : "";
+        const dots = at === 4 ? [0, .5, 1].map(d => `<circle r="${4 + shares[i] * 9}" fill="${colours[i]}"><animateMotion dur="1.5s" begin="${d * .5}s" repeatCount="indefinite" path="M${x + 70} 92C${x + 70} 170 340 150 340 215"/></circle>`).join("") : "";
+        return line + dots + boxed(x, 10, 140, 38, w, i === 2) +
+          (at >= 1 ? boxed(x, 56, 140, 32, ["key: an animal", "key: a thing", "key: a pointer"][i], false) : "") +
+          (at >= 2 ? `<text x="${x + 98}" y="112" font-weight="600">${at >= 3 ? percent(shares[i]) : `score ${scores[i]}`}</text>` : "");
+      }).join("") + (at >= 1 ? boxed(200, 215, 280, 38, at === 4 ? "it, now with a lot of dog" : "query: which thing gets tired?", at === 4) : "") +
+        (at === 4 ? shares.map((p, i) => `<rect x="${200 + 280 * shares.slice(0, i).reduce((a, b) => a + b, 0)}" y="262" width="${280 * p}" height="14" fill="${colours[i]}"/>`).join("") : "");
+      note.textContent = says[at];
+    }, 2300);
+  },
+
+  path(box) {
+    const words = ["The", "capital", "of", "France", "is"], drawing = svg(box, "", 290), note = el(box, "p");
+    // Made-up vectors: eight numbers for each word, changed a little by each step.
+    const value = (w, n, step) => { let v = Math.sin(w * 7.3 + n * 2.1); for (let s = 1; s <= step; s++) v += .55 * Math.sin(w * 1.7 + n * (s + 1.3) + s * 2.9); return Math.max(-1, Math.min(1, v / 1.5)); };
+    player(box, 6, at => {
+      const attention = at % 2 === 1, layer = Math.ceil(at / 2);
+      drawing.innerHTML = words.map((w, i) => {
+        const x = 30 + i * 130;
+        return boxed(x, 10, 100, 32, w, i === 4) + Array.from({ length: 8 }, (_, n) => {
+          const v = value(i, n, at);
+          return `<rect x="${x}" y="${60 + n * 18}" width="100" height="15" rx="3" fill="${v > 0 ? "var(--accent)" : "var(--number)"}" opacity="${(.12 + Math.abs(v) * .88).toFixed(2)}"/>`;
+        }).join("") + (attention && i < 4 ? `<path class="flow" d="M${x + 50} 212C${x + 50} ${262 - i * 8} 600 ${262 - i * 8} 600 214" fill="none" stroke="var(--accent)" stroke-width="2.5"/>` : "") +
+          (at && !attention ? `<path class="flow" d="M${x + 30} 214v26h40v-24" fill="none" stroke="var(--number)" stroke-width="2.5"/>` : "");
+      }).join("") + `<text x="30" y="280">${at ? `Layer ${layer}: ${attention ? "attention" : "feed-forward"}` : "Before the first layer"}</text>`;
+      note.textContent = !at ? "Each column is one word's vector. Colour and strength show the numbers, which are made up here."
+        : attention ? "Attention: earlier words send information to later ones. Only the lines to the last word are drawn." : "Feed-forward: every word works on its own vector. No lines between words.";
+    }, 1500);
+  },
+
+  fill(box) {
+    const grid = el(box, "div", "grid filling"), bar = el(box, "div", "total"), note = el(box, "p");
+    grid.style.gridTemplateColumns = "repeat(32, 1fr)";
+    const cells = Array.from({ length: 128 }, () => el(grid, "i"));
+    const cache = el(bar, "i");
+    cache.style.background = "var(--accent)";
+    const says = tokens => tokens < 1500 ? "A few pages of text." : tokens < 3252 ? "Growing with every token." : tokens < 8192 ? "The cache is now larger than the 4-bit model (0.37 GB)." : "Full. The engine must now stop or forget something.";
+    const tokens = slider(box, "Tokens in the chat", [0, 8192, 64, 0], () => draw(), v => v.toLocaleString("en"));
+    const input = box.querySelector("input");
+    let timer = null;
+    const controls = el(box, "div", "controls");
+    button(controls, "Fill it", () => {
+      clearInterval(timer);
+      input.value = 0;
+      timer = setInterval(() => {
+        input.value = Number(input.value) + 64;
+        input.dispatchEvent(new Event("input"));
+        if (Number(input.value) >= 8192) clearInterval(timer);
+      }, 50);
+    }, "main");
+    button(controls, "Stop", () => clearInterval(timer));
+    function draw() {
+      cells.forEach((c, i) => c.classList.toggle("now", (i + 1) * 64 <= tokens()));
+      cache.style.width = `${tokens() / 81.92}%`;
+      note.textContent = `${(tokens() * 114688 / 1e9).toFixed(2)} GB of keys and values. ${says(tokens())} Each square is 64 tokens.`;
+    }
+    draw();
+  },
+
+  phases(box) {
+    const prompt = "Tell me a short story about a very small dragon".split(" "), reply = ["Once,", "a", "dragon", "lived", "in", "a", "teacup"];
+    const pieces = el(box, "div", "pieces"), note = el(box, "p");
+    player(box, reply.length + 1, at => {
+      pieces.replaceChildren();
+      prompt.forEach(w => el(pieces, "span", at === 1 ? "lit" : at ? "" : "wait", w));
+      reply.slice(0, Math.max(0, at - 1)).forEach((w, i) => el(pieces, "span", i === at - 2 ? "lit" : "mine", w));
+      note.textContent = !at ? "The prompt has arrived. Nothing has been read yet." : at === 1 ? "Reading: all ten tokens in one go. The weights are carried once."
+        : at === 2 ? "The first token of the reply comes straight out of that reading." : `Writing: token ${at - 1}. The weights are carried once more, for this token alone. That is ${at - 1} times so far.`;
+    }, 800);
+  },
+
+  picture(box) {
+    const canvas = el(box, "canvas");
+    canvas.width = 640; canvas.height = 220;
+    canvas.style.cssText = "width:100%;border-radius:8px;display:block";
+    const pen = canvas.getContext("2d", { willReadFrequently: true });
+    const sky = pen.createLinearGradient(0, 0, 0, 220);
+    [[0, "#1b2a5c"], [.45, "#b5507a"], [.75, "#f7a34b"], [1, "#fbe3a0"]].forEach(([at, c]) => sky.addColorStop(at, c));
+    pen.fillStyle = sky; pen.fillRect(0, 0, 640, 220);
+    const sun = pen.createRadialGradient(450, 130, 8, 450, 130, 100);
+    sun.addColorStop(0, "#fffbe0"); sun.addColorStop(.3, "rgba(255,220,130,.8)"); sun.addColorStop(1, "rgba(255,180,90,0)");
+    pen.fillStyle = sun; pen.fillRect(0, 0, 640, 220);
+    ["#5b3a66", "#33244a"].forEach((c, k) => {
+      pen.fillStyle = c; pen.beginPath(); pen.moveTo(0, 220);
+      for (let x = 0; x <= 640; x += 4) pen.lineTo(x, 165 + k * 22 - 22 * Math.sin(x / (70 - k * 20) + k * 2) - 8 * Math.sin(x / 19));
+      pen.lineTo(640, 220); pen.fill();
+    });
+    const original = pen.getImageData(0, 0, 640, 220);
+    const bits = slider(box, "Bits per number", [1, 8, 1, 8], () => draw(), v => `${v} bits`), note = el(box, "p");
+    function draw() {
+      const copy = pen.createImageData(640, 220), steps = 2 ** bits() - 1;
+      original.data.forEach((v, i) => { copy.data[i] = i % 4 === 3 ? 255 : Math.round(v / 255 * steps) / steps * 255; });
+      pen.putImageData(copy, 0, 0);
+      note.textContent = `${2 ** bits()} levels for each colour, ${Math.round(640 * 220 * 3 * bits() / 8 / 1000)} KB. ` +
+        (bits() > 5 ? "You can't see a difference." : bits() > 3 ? "Look at the sky: small steps appear, but the picture is all there." : bits() > 1 ? "Clearly worse, yet you still know what it is." : "Too few. The meaning starts to go.");
+    }
+    draw();
+  },
+
+  carry(box) {
+    const choices = el(box, "div", "controls"), drawing = svg(box, "", 170), note = el(box, "p");
+    const kinds = ["Writing one token", "Reading 512 tokens"];
+    const buttons = kinds.map((k, i) => button(choices, k, () => draw(i)));
+    function draw(kind) {
+      buttons.forEach((b, i) => b.setAttribute("aria-pressed", i === kind));
+      drawing.innerHTML = boxed(10, 50, 150, 70, "Memory", false) + boxed(500, 50, 170, 70, "GPU", !!kind) +
+        '<path d="M170 85H490" stroke="var(--line)" stroke-width="16" stroke-linecap="round"/>' +
+        Array.from({ length: 8 }, (_, i) => `<circle r="6" cy="85" fill="var(--accent)"><animate attributeName="cx" from="172" to="490" dur="2.4s" begin="${-i * .3}s" repeatCount="indefinite"/></circle>`).join("") +
+        `<text x="330" y="60" text-anchor="middle">weights, 120 GB per second</text><text x="585" y="142" text-anchor="middle">${kind ? "busy all the time" : "mostly waiting"}</text>` +
+        Array.from({ length: 16 }, (_, i) => `<rect x="${505 + i * 10}" y="28" width="7" height="14" rx="2" fill="${kind || i < 2 ? "var(--accent)" : "var(--line)"}"/>`).join("");
+      note.textContent = kind ? "Each weight that arrives is used 512 times, once for each token. The arithmetic is now what takes the time."
+        : "Each weight is used once and thrown away. The GPU has finished before the next ones arrive.";
+    }
+    draw(0);
+  },
+});
 for (const box of document.querySelectorAll("[data-visual]")) VISUALS[box.dataset.visual](box);

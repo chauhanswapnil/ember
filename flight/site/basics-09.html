@@ -57,6 +57,7 @@
 <p>A <b>CPU</b> has a few strong workers who can do anything. A <b>GPU</b> has thousands of simple ones who all do the same thing at once. Multiplying big tables is the same small job repeated, so GPUs are good at it. Programs for the GPU are called <b>kernels</b>, and on a Mac you write them in <b>Metal</b>.</p>
 <h2>The surprise: carrying is slower than calculating</h2>
 <p>Picture a kitchen with a very fast cook and a slow waiter who brings the ingredients. The cook is the GPU's arithmetic. The waiter is <b>memory bandwidth</b>: how many bytes per second can be carried from memory. This Mac's is 120 GB per second at best.</p>
+<div class="visual" data-visual="carry"></div>
 <p>To write <em>one</em> token, every weight has to be carried once. That gives a hard limit:</p>
 <pre class="sum">most tokens per second  =  bandwidth ÷ bytes to carry per token</pre>
 <div class="visual" data-visual="speed"></div>

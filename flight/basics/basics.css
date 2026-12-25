@@ -38,4 +38,15 @@
 .steps .on { border-color: var(--accent); background: var(--tint); }
 .steps .off { opacity: .45; }
 .big { font: 600 24px/1.2 var(--display); }
+.visual .fade, .visual .flow { animation: appear .35s both; }
+.visual .flow { stroke-dasharray: 9 6; animation: run 1s linear infinite; }
+.grid .appear { animation: appear .3s both; }
+.filling { gap: 3px; }
+.filling i { height: 13px; border-radius: 3px; transition: background .2s; }
+.pieces .lit { background: var(--accent); color: var(--on-accent); }
+.pieces .wait { opacity: .4; }
+.pieces .mine { background: var(--line); }
+@keyframes appear { from { opacity: .25; } }
+@keyframes run { to { stroke-dashoffset: -15; } }
+@media (prefers-reduced-motion: reduce) { .visual * { animation: none !important; transition: none !important; } }
 @media (max-width: 820px) { .two { grid-template-columns: 1fr; } .slider { grid-template-columns: 100px 1fr 60px; } }

@@ -9,6 +9,8 @@
 <ol><li>Take the dot product of its query with every key. That gives a <b>score</b> for each earlier token: how well does the label match?</li>
 <li>Turn the scores into shares that add up to 100%. This step is called <b>softmax</b>.</li>
 <li>Mix the values in those shares.</li></ol>
+<p>Watch the three steps:</p>
+<div class="visual" data-visual="qkv"></div>
 <p>Move the scores and see what comes out. The values are single numbers here, to keep the sum short:</p>
 <div class="visual" data-visual="softmax"></div>
 <p>Notice how softmax favours the highest score: a score that is 1 higher gets 2.7 times the share.</p>

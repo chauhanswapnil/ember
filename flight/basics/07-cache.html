@@ -9,9 +9,12 @@
 8,192 tokens → about 0.94 GB</pre>
 <p>Why 8 heads, when lesson 4 said 16? Two heads share one set of keys and values, to halve this cost.</p>
 <p>That is more than twice the size of the 4-bit model itself. Long chats run out of memory because of the cache, not the model.</p>
+<p>Fill it up and watch the memory:</p>
+<div class="visual" data-visual="fill"></div>
 <h2>Two phases with different speeds</h2>
 <ul><li><b>Reading the prompt</b> (also <b>prefill</b>): all tokens are known, so many are worked on together. Fast: thousands per second.</li>
 <li><b>Writing the reply</b> (also <b>decode</b>): one token at a time, since each depends on the one before. Slower.</li></ul>
+<div class="visual" data-visual="phases"></div>
 <p>Watch the small grey line under each reply in Chat. It shows both speeds, and how many tokens came from the cache.</p>
 <div class="ember">In Ember: <code>src/cache.rs</code>. Go on with part 3 of the guide after this course.</div>
 <details><summary>Check yourself: why is your second message in a chat answered faster than if you pasted the whole chat again?</summary><p>The keys and values of the earlier part are still in the cache. Only your new message has to be read.</p></details>

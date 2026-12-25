@@ -2,7 +2,9 @@
 <p>One round of attention isn't enough. The model repeats the same two steps 28 times. Each round is called a <b>layer</b>, and each has its own weights.</p>
 <ol><li><b>Attention:</b> collect information from earlier tokens.</li>
 <li><b>Feed-forward:</b> work on what was collected, each token on its own. Much of what a model knows seems to sit here.</li></ol>
-<p>Each step doesn't replace the token's vector. It <b>adds</b> a small correction to it. Press play and follow the vector of the last word in "The capital of France is". The guesses are real, from this model:</p>
+<p>Each step doesn't replace the token's vector. It <b>adds</b> a small correction to it. Here are the first three layers:</p>
+<div class="visual" data-visual="path"></div>
+<p>Now the whole way. Press play and follow the vector of the last word in "The capital of France is". The guesses are real, from this model:</p>
 <div class="visual" data-visual="layers"></div>
 <p>At the end, the vector is compared with every token in the vocabulary by a dot product. That gives 151,936 scores, called <b>logits</b>, and softmax turns them into chances. You are back at lesson 1.</p>
 <p>That whole design is called a <b>transformer</b>, and you now know its main parts. Two small ones are left for later: a trick that tells attention how far apart two words are (<b>RoPE</b>), and rescaling the numbers between steps so that they stay a sensible size (<b>normalising</b>).</p>
