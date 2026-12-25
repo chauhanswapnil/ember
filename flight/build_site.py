@@ -33,7 +33,7 @@ SOURCES = {
     ],
     "Examples": [
         "examples/chat.rs", "examples/sampling/mod.rs", "examples/peek.rs", "examples/lens.rs",
-        "examples/worker.rs",
+        "examples/worker.rs", "examples/inspect.rs",
     ],
     "Solutions (spoilers)": ["flight/solutions/lookup.rs", "flight/solutions/top_p.patch"],
 }
@@ -184,7 +184,7 @@ def page(title, body, pages, file, kind="", after=""):
 <div class="shell">
 <nav class="side" aria-label="Pages">
 <a class="brand" href="index.html">{FLAME}Ember</a>
-<div class="tabs"><a href="/" id="to-chat">Chat</a><a href="index.html" aria-current="true">Learn</a></div>
+<div class="tabs"><a href="/" class="served">Chat</a><a href="/inside" class="served">Inside</a><a href="index.html" aria-current="true">Learn</a></div>
 {side(pages, file)}
 </nav>
 <main class="learn {kind}"><article>

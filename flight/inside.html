@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Inside · Ember</title>
+<link rel="stylesheet" href="/flight/style.css">
+<style>
+  main { overflow-y: auto; padding: 44px 40px 80px; }
+  main > * { max-width: 860px; margin-left: auto; margin-right: auto; }
+  h1 { margin-top: 0; margin-bottom: 6px; font: 600 32px/1.2 var(--display); letter-spacing: -.015em; }
+  h2 { margin-top: 38px; margin-bottom: 4px; font: 600 21px/1.3 var(--display); }
+  .about { margin-top: 0; margin-bottom: 16px; color: var(--soft); max-width: 860px; }
+  form { display: flex; gap: 10px; align-items: flex-start; margin-top: 20px; }
+  textarea { flex: 1; min-height: 76px; resize: vertical; padding: 11px 14px; font-size: 16px; line-height: 1.5;
+             background: var(--raised); border: 1px solid var(--line); border-radius: 10px; }
+  form button { padding: 11px 20px; font-weight: 600; background: var(--accent); color: var(--on-accent); border: 0; border-radius: 9px; }
+  .try { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .try button { padding: 5px 11px; font-size: 13px; color: var(--soft); background: none; border: 1px solid var(--line); border-radius: 7px; }
+  .try button:hover { color: var(--text); border-color: var(--accent); }
+  #tokens { font: 17px/2.15 var(--mono); }
+  .token { padding: 5px 3px; margin: 0 1px; border: 0; border-radius: 5px; font: inherit; line-height: 1.3; white-space: pre-wrap;
+           color: var(--text); background: color-mix(in srgb, var(--accent) var(--heat), var(--panel)); }
+  .token[aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: 1px; }
+  .key { display: flex; align-items: center; gap: 9px; margin-top: 12px; color: var(--soft); font-size: 13px; }
+  .key i { width: 120px; height: 9px; border-radius: 5px; background: linear-gradient(90deg, var(--panel), color-mix(in srgb, var(--accent) 60%, var(--panel))); border: 1px solid var(--line); }
+  #detail { margin-top: 18px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 11px; }
+  #detail p { margin: 0 0 12px; }
+  .guess { display: grid; grid-template-columns: 150px 1fr 58px; gap: 12px; align-items: center; margin: 5px 0; }
+  .guess code { overflow: hidden; text-overflow: ellipsis; white-space: pre; justify-self: start; max-width: 100%; }
+  .bar { height: 9px; border-radius: 5px; background: var(--panel); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 5px; }
+  .guess span { text-align: right; font-variant-numeric: tabular-nums; color: var(--soft); }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: separate; border-spacing: 3px; font: 13px/1.3 var(--mono); }
+  th { padding: 2px 8px 2px 0; text-align: right; font: 13px var(--ui); color: var(--soft); white-space: nowrap; }
+  td { padding: 5px 7px; border-radius: 5px; white-space: pre; max-width: 130px; overflow: hidden; text-overflow: ellipsis;
+       background: color-mix(in srgb, var(--accent) var(--heat), var(--panel)); }
+  .final td { font-weight: 700; }
+  .error { color: var(--accent); }
+  .side p { margin: 4px 8px; color: var(--soft); font-size: 14px; }
+</style>
+<div class="shell">
+  <nav class="side" aria-label="Sections">
+    <a class="brand" href="/"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.5 8 14.5A9 9.3 0 0 1 10 24 9 9.3 0 0 1 1 14.5C1 11 3 9 4.5 7c.3 2 1 3 2.2 3.6C6.5 6 8 2.5 11 0Z"/><path fill="var(--panel)" d="M10.2 12c.5 2.5 3.3 3.3 3.3 6.3A3.5 3.5 0 0 1 10 22a3.5 3.5 0 0 1-3.5-3.7c0-2.6 2.7-3.6 3.7-6.300Z"/></svg>Ember</a>
+    <div class="tabs"><a href="/">Chat</a><a href="/inside" aria-current="true">Inside</a><a href="/flight/site/index.html">Learn</a></div>
+    <p>This runs Qwen3-0.6B in 4-bit on the CPU, with Ember.</p>
+    <p>It goes with <a href="/flight/site/part-1.html">part 1</a> and <a href="/flight/site/part-2.html">part 2</a> of the guide.</p>
+  </nav>
+  <main>
+    <h1>What the model sees</h1>
+    <p class="about">Type a text. The model reads it token by token and guesses what comes next each time.</p>
+    <form id="form">
+      <textarea id="text" aria-label="Text">The capital of France is Paris, and the capital of Japan is</textarea>
+      <button id="go">Look inside</button>
+    </form>
+    <div class="try" id="try"></div>
+    <p id="status" role="status"></p>
+    <div id="result" hidden>
+      <h2>How surprised was it?</h2>
+      <p class="about">Stronger colour means the model did not expect that token. Select one to see what it expected after it.</p>
+      <div id="tokens"></div>
+      <div class="key">expected <i></i> surprising</div>
+      <div id="detail" aria-live="polite"></div>
+      <h2>The answer taking shape</h2>
+      <p class="about">What the model would say after the last token if it stopped at each layer. Stronger colour means more certain.</p>
+      <div class="scroll"><table id="layers"></table></div>
+    </div>
+  </main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const make = (parent, tag, name, text = "") => {
+  const node = document.createElement(tag);
+  if (name) node.className = name;
+  node.textContent = text;
+  return parent.appendChild(node);
+};
+const EXAMPLES = {
+  "A surprise": "She poured the hot coffee into a large bicycle and drank it slowly.",
+  "Copying": "The password is blue-otter-92. Remember it. The password is blue-otter-92.",
+  "Counting": "1 2 3 4 5 6 7 8 9",
+  "Rust": "fn add(a: i32, b: i32) -> i32 {\n    a + b\n}",
+  "Opposites": "The opposite of hot is cold. The opposite of big is",
+};
+const visible = text => (/^ +$/.test(text) ? text.replaceAll(" ", "␣") : text).replaceAll("\n", "↵").replaceAll("\t", "⇥");
+const percent = p => p >= 0.1 ? `${(p * 100).toFixed(0)}%` : p >= 0.001 ? `${(p * 100).toFixed(1)}%` : "<0.1%";
+
+function select(tokens, i) {
+  [...$("tokens").querySelectorAll(".token")].forEach((node, n) => node.setAttribute("aria-pressed", n === i));
+  const token = tokens[i], detail = $("detail");
+  detail.replaceChildren();
+  const line = make(detail, "p");
+  make(line, "code", "", visible(token.text));
+  line.append(token.chance === null
+    ? ` is token ${token.id}, the first one, so nothing predicted it. After it, the model expects:`
+    : ` is token ${token.id}. The model gave it a ${percent(token.chance)} chance. After it, it expects:`);
+  for (const [text, chance] of token.next) {
+    const row = make(detail, "div", "guess");
+    make(row, "code", "", visible(text));
+    make(make(row, "div", "bar"), "i").style.width = `${chance * 100}%`;
+    make(row, "span", "", percent(chance));
+  }
+}
+
+function show({ tokens, layers }) {
+  $("tokens").replaceChildren();
+  tokens.forEach((token, i) => {
+    const node = make($("tokens"), "button", "token", visible(token.text));
+    // Surprise in bits: 0 when certain, and 12 or more counts as full.
+    const bits = token.chance === null ? 0 : Math.min(-Math.log2(token.chance + 1e-9), 12);
+    node.style.setProperty("--heat", `${bits / 12 * 60}%`);
+    node.addEventListener("click", () => select(tokens, i));
+    if (token.text.includes("\n")) make($("tokens"), "br");
+  });
+  select(tokens, tokens.length - 1);
+  $("layers").replaceChildren();
+  [...layers, tokens.at(-1).next].forEach((guesses, i) => {
+    const row = make($("layers"), "tr", i === layers.length ? "final" : "");
+    make(row, "th", "", i === layers.length ? "output" : `layer ${i}`);
+    for (const [text, chance] of guesses) {
+      const cell = make(row, "td", "", visible(text));
+      cell.title = percent(chance);
+      cell.style.setProperty("--heat", `${chance * 60}%`);
+    }
+  });
+  $("result").hidden = false;
+}
+
+async function look() {
+  if (!$("text").value || $("go").disabled) return;
+  $("go").disabled = true;
+  $("status").className = "";
+  $("status").textContent = "Reading";
+  try {
+    const response = await fetch("/inspect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: $("text").value }),
+    });
+    const answer = await response.json();
+    if (answer.error) throw new Error(answer.error);
+    show(answer);
+    $("status").textContent = "";
+  } catch (problem) {
+    $("status").className = "error";
+    $("status").textContent = problem instanceof TypeError
+      ? "The local server does not answer. Is flight/start.sh still running?" : problem.message;
+  }
+  $("go").disabled = false;
+}
+
+for (const [name, text] of Object.entries(EXAMPLES)) {
+  make($("try"), "button", "", name).addEventListener("click", () => { $("text").value = text; look(); });
+}
+$("form").addEventListener("submit", event => { event.preventDefault(); look(); });
+$("text").addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); look(); }
+});
+look();
+</script>
+</html>

@@ -35,7 +35,7 @@ button { cursor: pointer; }
 .brand { display: flex; align-items: center; gap: 9px; padding: 0 8px 12px; color: var(--text);
          font: 600 19px/1 var(--display); text-decoration: none; }
 .brand svg { width: 20px; height: 24px; }
-.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; margin-bottom: 12px;
+.tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 3px; padding: 3px; margin-bottom: 12px;
         background: var(--line); border-radius: 9px; }
 .tabs a { text-align: center; padding: 6px; border-radius: 7px; color: var(--soft);
           text-decoration: none; font-weight: 500; }

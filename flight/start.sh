@@ -2,7 +2,7 @@
 # Starts the local chat page and opens it in the browser. Needs no internet.
 set -eu
 cd "$(dirname "$0")/.."
-[ -x target/release/examples/worker ] || cargo build --release --offline --bins --examples
+[ -x target/release/examples/worker ] && [ -x target/release/examples/inspect ] || cargo build --release --offline --bins --examples
 python=reference/engines/mlx/bin/python
 [ -x "$python" ] || python=python3
 if [ "$(uname)" = Darwin ]; then
