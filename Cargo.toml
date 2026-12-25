@@ -1,0 +1,22 @@
+[package]
+name = "ember"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "LLM inference engine for low-memory devices"
+publish = false
+
+[dependencies]
+libc = "0.2"
+memmap2 = "0.9"
+rayon = "1"
+serde_json = "1"
+unicode-normalization = "0.1"
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+
+[profile.release]
+debug = "line-tables-only"
+
+# The numerical tests run a real forward pass, which is too slow unoptimised.
+[profile.test]
+opt-level = 3

@@ -1,0 +1,13 @@
+{
+  "one-token": "The",
+  "prose": "The lighthouse keeper had not spoken to anyone in eleven days when the boat finally appeared, low in the water and",
+  "facts": "The capital of France is Paris. The capital of Japan is Tokyo. The capital of Kenya is",
+  "arithmetic": "Q: A train travels 137.5 km in 2 hours and 30 minutes. What is its average speed in km/h?\nA: Let's work it out step by step.",
+  "code": "use std::collections::HashMap;\n\n/// Counts how often each word occurs.\nfn word_counts(text: &str) -> HashMap<&str, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n",
+  "languages": "La cigüeña voló sobre Zürich. 北京的秋天很美，但是冬天很冷。 東京は今日も雨です。 यह एक छोटी सी कहानी है। Сегодня хорошая погода. اليوم الطقس جميل. 오늘은 날씨가 좋네요.",
+  "unicode": "Cafe\u0301 vs café, ﬁne, Å vs Å, 👩‍👩‍👧‍👦 👍🏽 🇫🇷, ½ × ⅔ = ⅓, x² + y² ≤ r², \u200bzero\u00a0width, ﷽",
+  "whitespace": "  two leading spaces\n\n\n\tthen a tab,   three spaces,  \r\nWindows line ending \n \n  and trailing spaces   ",
+  "contractions": "I'm sure they'll say we've won, but he'd rather it wasn't so: 'tis what she's TOLD'EM, Y'ALL'RE late, rock 'n' roll '90s",
+  "chat": "<|im_start|>system\nYou are a careful assistant. Answer briefly.<|im_end|>\n<|im_start|>user\nWhy is the sky blue?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+  "tool-call": "<|im_start|>system\nYou may call one or more functions.\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"read_file\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"offset\": {\"type\": \"integer\"}}, \"required\": [\"path\"]}}}\n</tools>\n\nReply with a JSON object inside <tool_call></tool_call> tags.<|im_end|>\n<|im_start|>user\nWhat does the first line of src/main.rs say?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n<tool_call>\n"
+}
