@@ -478,6 +478,7 @@ template <typename Stored>
 
     for (uint position = 0; position < end; position += POSITIONS) {
         uint from = start + position * p.head_dim;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
 
         {
             simdgroup_float8x8 products[2][POSITIONS / 8];
