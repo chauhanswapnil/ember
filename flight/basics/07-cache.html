@@ -1,0 +1,17 @@
+<h1>Not doing work twice: the KV cache</h1>
+<p>To write a new token, the model needs the keys and values of <em>all</em> earlier tokens (lesson 4). Working them out again each time would be a terrible waste, because they never change: a token can't look ahead, so nothing that comes later affects it.</p>
+<p>So they are kept in memory. That is the <b>KV cache</b>: K for keys, V for values. Press the button to write words, and compare the work:</p>
+<div class="visual" data-visual="cache"></div>
+<h2>Nothing is free</h2>
+<p>The cache costs memory, and it grows with every token. For this small model:</p>
+<pre class="sum">28 layers × 8 heads × 128 numbers × 2 (key and value) × 2 bytes
+= 114,688 bytes for each token
+8,192 tokens → about 0.94 GB</pre>
+<p>Why 8 heads, when lesson 4 said 16? Two heads share one set of keys and values, to halve this cost.</p>
+<p>That is more than twice the size of the 4-bit model itself. Long chats run out of memory because of the cache, not the model.</p>
+<h2>Two phases with different speeds</h2>
+<ul><li><b>Reading the prompt</b> (also <b>prefill</b>): all tokens are known, so many are worked on together. Fast: thousands per second.</li>
+<li><b>Writing the reply</b> (also <b>decode</b>): one token at a time, since each depends on the one before. Slower.</li></ul>
+<p>Watch the small grey line under each reply in Chat. It shows both speeds, and how many tokens came from the cache.</p>
+<div class="ember">In Ember: <code>src/cache.rs</code>. Go on with part 3 of the guide after this course.</div>
+<details><summary>Check yourself: why is your second message in a chat answered faster than if you pasted the whole chat again?</summary><p>The keys and values of the earlier part are still in the cache. Only your new message has to be read.</p></details>

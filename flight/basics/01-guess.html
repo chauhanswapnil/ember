@@ -1,0 +1,12 @@
+<h1>A model guesses the next word</h1>
+<p>A <b>language model</b> is a program that does one thing: it looks at some text and guesses what comes next. ChatGPT, Claude and the models on this Mac all work this way.</p>
+<p>It doesn't give one answer. It gives every possible next piece of text a <b>chance</b>. Something then picks one, adds it to the text, and the model guesses again. A whole essay is that loop, repeated hundreds of times.</p>
+<p>Try it. This is the real Qwen3-0.6B on your Mac. Click a guess to add it.</p>
+<div class="visual" data-visual="guess"></div>
+<h2>Where do the guesses come from?</h2>
+<p>From <b>weights</b>: a long list of numbers. This model has 596 million of them. While it was being <b>trained</b>, it read an enormous amount of text and was corrected after each guess, by changing the weights a tiny bit. After a huge amount of text, the weights hold grammar, facts and habits.</p>
+<p>Training is finished before you download a model. Running it with fixed weights is called <b>inference</b>. That is all Ember does, and it is what you are learning here.</p>
+<p>So a model is just two things:</p>
+<ul><li>a big file of numbers, such as <code>models/Qwen3-0.6B-4bit/model.safetensors</code></li>
+<li>a recipe that says how to multiply and add them, in <code>src/model.rs</code></li></ul>
+<details><summary>Check yourself: is a chat something different?</summary><p>No. A chat is one long text with marks for who is speaking. The model guesses what comes after "assistant:". When it guesses a special "I am done" piece, the program stops.</p></details>

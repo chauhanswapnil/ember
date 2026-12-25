@@ -1,0 +1,18 @@
+<h1>Words look at each other: attention</h1>
+<p>What does "it" mean in a sentence? You can only tell from the other words. So the model needs a way to let one token collect information from the tokens before it. That is <b>attention</b>.</p>
+<p>Click a word to see where it looks. The strengths here are invented to show the idea:</p>
+<div class="visual" data-visual="attention"></div>
+<h2>How does it decide where to look?</h2>
+<p>Imagine a library. Each token makes three vectors:</p>
+<ul><li>a <b>query</b>: what am I looking for?</li><li>a <b>key</b>: the label on my spine</li><li>a <b>value</b>: what is inside me</li></ul>
+<p>Then, for one token:</p>
+<ol><li>Take the dot product of its query with every key. That gives a <b>score</b> for each earlier token: how well does the label match?</li>
+<li>Turn the scores into shares that add up to 100%. This step is called <b>softmax</b>.</li>
+<li>Mix the values in those shares.</li></ol>
+<p>Move the scores and see what comes out. The values are single numbers here, to keep the sum short:</p>
+<div class="visual" data-visual="softmax"></div>
+<p>Notice how softmax favours the highest score: a score that is 1 higher gets 2.7 times the share.</p>
+<h2>Two more words</h2>
+<p><b>Heads:</b> the model does this 16 times side by side. One head may look for the subject, another at the previous word. <b>Causal:</b> a token can only look back, never ahead, because later words don't exist yet when it writes.</p>
+<div class="ember">In Ember: <code>attention</code> in <code>src/ops.rs</code> does exactly these three steps.</div>
+<details><summary>Check yourself: which part of the model lets words exchange information?</summary><p>Only attention. Every other step works on each token alone.</p></details>

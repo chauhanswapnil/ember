@@ -182,14 +182,14 @@ def side(pages, current):
     return "\n".join(out)
 
 
-def page(title, body, pages, file, kind="", after=""):
+def page(title, body, pages, file, kind="", after="", head=""):
     return f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>{html.escape(title)} · Ember</title>
 <link rel="stylesheet" href="../style.css">
-<link rel="stylesheet" href="../learn.css">
+<link rel="stylesheet" href="../learn.css">{head}
 <div class="shell">
 <nav class="side" aria-label="Pages">
 <a class="brand" href="index.html">{FLAME}Ember</a>
@@ -230,13 +230,20 @@ def main():
             text = path.read_text()
             title = re.match(r"# (.+)", text)[1]
             docs.append(("", title.split(":")[0], slug(f"docs/{name}.md"), text))
+    basics = []
+    for path in sorted((ROOT / "flight/basics").glob("[0-9]*.html")):
+        text = path.read_text()
+        title = re.match(r"<h1>(.+)</h1>", text)[1]
+        basics.append((str(int(path.name[:2])), title, f"basics-{path.name[:2]}.html", text))
     deep = []
     for path in sorted((ROOT / "flight/deep").glob("*.md")):
         text = path.read_text()
         deep.append((path.name[0], re.match(r"# (.+)", text)[1], f"deep-{path.stem}.html", text))
     pages = [
-        ("Guide", [("", "Start here", "index.html")]
-         + [(n, title, file) for n, title, file, _ in parts]
+        ("From zero", [("", "Start here", "index.html")]
+         + [(n, title, file) for n, title, file, _ in basics]
+         + [("", "Words, in plain English", "words.html")]),
+        ("Hands-on guide", [(n, title, file) for n, title, file, _ in parts]
          + [("", "Answers", "answers.html")]),
         ("Go deeper", [(n, title, file) for n, title, file, _ in deep]),
         ("Library", [("", "Papers and manuals", "reading.html"), ("", "Source code", "source.html")]),
@@ -248,16 +255,39 @@ def main():
     def write(file, title, body, **options):
         (OUT / file).write_text(page(title, body, pages, file, **options))
 
-    cards = "".join(
-        f'<a href="{file}" data-part="{file}"><b>{n}</b><span>{title}</span></a>'
-        for n, title, file, _ in parts
-    )
+    def cards(rows):
+        return '<div class="cards">' + "".join(
+            f'<a href="{file}" data-part="{file}"><b>{n}</b><span>{title}</span></a>'
+            for n, title, file, _ in rows
+        ) + "</div>"
+
     write(
         "index.html",
         "Start here",
-        f"<h1>Learn inference by taking an engine apart</h1>{render(intro)}"
-        f'<div class="cards">{cards}</div>{plan}<h2>What you have</h2>{render(start)}',
+        "<h1>Learn how models work, from zero</h1><p>New to this? Do these ten short lessons in "
+        "order, before anything else. They need no maths beyond adding and multiplying, explain "
+        "every word, and have something to click or drag. Allow about two hours, with breaks.</p>"
+        f'{cards(basics)}<p>Every term is in the <a href="words.html">word list</a>.</p>'
+        f"<h2>Then get your hands on the engine</h2>{render(intro)}{cards(parts)}{plan}"
+        f"<h2>What you have</h2>{render(start)}",
     )
+    # Copied, so that the server only has to serve the site folder.
+    for name in ("basics.css", "basics.js"):
+        (OUT / name).write_text((ROOT / "flight/basics" / name).read_text())
+    head = '\n<link rel="stylesheet" href="basics.css">'
+    for i, (number, title, file, text) in enumerate(basics):
+        following = basics[i + 1] if i + 1 < len(basics) else parts[0]
+        write(
+            file,
+            title,
+            f'<p class="part">Lesson {number} of {len(basics)}</p>{render(text)}',
+            after=f'<footer><button class="done" data-part="{file}">Mark as done</button>'
+            f'<a href="{following[2]}">Next: {following[1]}</a></footer>'
+            '<script src="basics.js"></script>',
+            head=head,
+        )
+    words = (ROOT / "flight/basics/words.html").read_text()
+    write("words.html", "Words, in plain English", render(words), head=head)
     figures = {"2": (LAYER, "Then read <code>"), "3": (cache_figure(), "<p><strong>Read")}
     for i, (number, title, file, text) in enumerate(parts):
         body = render(text)

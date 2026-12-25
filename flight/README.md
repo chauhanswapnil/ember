@@ -64,8 +64,9 @@ Take breaks between blocks, and skip what bores you.
 
 | Hours | Do | Read next to it |
 | --- | --- | --- |
-| 1 to 3 | Parts 1 and 2: tokens, attention, and breaking the model | `flight/deep/1-journey.md` |
-| 4 to 5 | Part 3: the cache | `flight/deep/2-performance.md`, with the sums done by hand |
+| 1 to 2 | New to models? The ten lessons from zero, on the Learn page | the Inside page, with your own sentences |
+| 3 to 4 | Parts 1 and 2: tokens, attention, and breaking the model | `flight/deep/1-journey.md` |
+| 5 | Part 3: the cache | `flight/deep/2-performance.md`, with the sums done by hand |
 | 6 to 7 | Part 4: quantisation | `flight/deep/4-numbers.md` |
 | 8 to 10 | Part 5: the GPU | `flight/deep/3-kernels.md`, then `src/kernels.metal` itself |
 | 11 to 13 | Part 6: build prompt lookup | the first sections of the speculative decoding paper |

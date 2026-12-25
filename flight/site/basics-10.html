@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Serving a model to people · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<link rel="stylesheet" href="basics.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" class="served">Chat</a><a href="/inside" class="served">Inside</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>From zero</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="basics-01.html"><span class="number">1</span><span>A model guesses the next word</span></a>
+<a class="item" href="basics-02.html"><span class="number">2</span><span>Text becomes numbers: tokens</span></a>
+<a class="item" href="basics-03.html"><span class="number">3</span><span>Numbers with meaning: vectors</span></a>
+<a class="item" href="basics-04.html"><span class="number">4</span><span>Words look at each other: attention</span></a>
+<a class="item" href="basics-05.html"><span class="number">5</span><span>Thinking in steps: layers</span></a>
+<a class="item" href="basics-06.html"><span class="number">6</span><span>Picking a word: temperature</span></a>
+<a class="item" href="basics-07.html"><span class="number">7</span><span>Not doing work twice: the KV cache</span></a>
+<a class="item" href="basics-08.html"><span class="number">8</span><span>Making it fit: memory and quantisation</span></a>
+<a class="item" href="basics-09.html"><span class="number">9</span><span>What makes it fast or slow</span></a>
+<a class="item" href="basics-10.html" aria-current="page"><span class="number">10</span><span>Serving a model to people</span></a>
+<a class="item" href="words.html"><span>Words, in plain English</span></a>
+<h2>Hands-on guide</h2>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Go deeper</h2>
+<a class="item" href="deep-1-journey.html"><span class="number">1</span><span>One token's journey</span></a>
+<a class="item" href="deep-2-performance.html"><span class="number">2</span><span>The arithmetic of speed</span></a>
+<a class="item" href="deep-3-kernels.html"><span class="number">3</span><span>Reading the GPU kernels</span></a>
+<a class="item" href="deep-4-numbers.html"><span class="number">4</span><span>Numbers in few bits</span></a>
+<a class="item" href="deep-5-why.html"><span class="number">5</span><span>Why Ember is built this way</span></a>
+<a class="item" href="deep-6-field.html"><span class="number">6</span><span>The wider field</span></a>
+<a class="item" href="deep-7-test.html"><span class="number">7</span><span>Test yourself</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<p class="part">Lesson 10 of 10</p><h1>Serving a model to people</h1>
+<p>So far one person used one model. <b>Serving</b> means that a program keeps a model loaded and answers requests from others, usually over the network. You are using one now: the page you are reading comes from <code>flight/app.py</code>, a tiny server on your own Mac. What happens when you press Send:</p>
+<div class="visual" data-visual="request"></div>
+<p>Showing each token as it is made, and not the whole reply at the end, is called <b>streaming</b>.</p>
+<h2>Many people at once</h2>
+<p>Writing is limited by carrying the weights (lesson 9). But once they are carried, they can be used for several people's tokens in the same step, nearly for free. Doing this is called <b>batching</b>, and it is why big services can be cheap.</p>
+<p>Replies have different lengths. The simple way waits for the longest one before it starts the next group. <b>Continuous batching</b> fills a free place at once. Each square is one token, and each colour is one person:</p>
+<div class="visual" data-visual="batching"></div>
+<h2>What people measure</h2>
+<div class="wide"><div class="wide"><table><thead><tr><th>Name</th><th>Question it answers</th><th>What makes it better</th></tr></thead><tbody>
+<tr><td>Time to first token</td><td>How long do I stare at nothing?</td><td>faster prompt reading, reusing the cache</td></tr>
+<tr><td>Tokens per second, per person</td><td>How fast does my reply appear?</td><td>smaller model, more bandwidth</td></tr>
+<tr><td>Throughput</td><td>How many tokens for everybody together?</td><td>larger batches</td></tr>
+<tr><td>Memory per person</td><td>How many people fit?</td><td>a smaller cache</td></tr></tbody></table></div></div>
+<p>They pull against each other. A larger batch serves more people, but each may wait a little longer. Much of a serving engineer's job is choosing that balance.</p>
+<div class="ember">Ember serves one person at a time and has no batching across people. Programs built for many are vLLM and SGLang: see <a href="deep-6-field.html">The wider field</a>.</div>
+<details><summary>Check yourself: why does each extra person need more memory, if the weights are shared?</summary><p>Everyone has their own conversation, so everyone needs their own KV cache.</p></details>
+<h2>You have the whole picture</h2>
+<p>Text → tokens → vectors → 28 layers of attention and feed-forward → scores → pick one → repeat, with a cache so nothing is done twice.</p>
+<p>Next, do <a href="part-1.html">part 1 of the guide</a>, where you run these things yourself. If a word there is new, the <a href="words.html">word list</a> has it.</p>
+
+<footer><button class="done" data-part="basics-10.html">Mark as done</button><a href="part-1.html">Next: What a language model does</a></footer><script src="basics.js"></script>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

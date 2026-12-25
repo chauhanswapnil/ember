@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Words, in plain English · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<link rel="stylesheet" href="basics.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" class="served">Chat</a><a href="/inside" class="served">Inside</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>From zero</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="basics-01.html"><span class="number">1</span><span>A model guesses the next word</span></a>
+<a class="item" href="basics-02.html"><span class="number">2</span><span>Text becomes numbers: tokens</span></a>
+<a class="item" href="basics-03.html"><span class="number">3</span><span>Numbers with meaning: vectors</span></a>
+<a class="item" href="basics-04.html"><span class="number">4</span><span>Words look at each other: attention</span></a>
+<a class="item" href="basics-05.html"><span class="number">5</span><span>Thinking in steps: layers</span></a>
+<a class="item" href="basics-06.html"><span class="number">6</span><span>Picking a word: temperature</span></a>
+<a class="item" href="basics-07.html"><span class="number">7</span><span>Not doing work twice: the KV cache</span></a>
+<a class="item" href="basics-08.html"><span class="number">8</span><span>Making it fit: memory and quantisation</span></a>
+<a class="item" href="basics-09.html"><span class="number">9</span><span>What makes it fast or slow</span></a>
+<a class="item" href="basics-10.html"><span class="number">10</span><span>Serving a model to people</span></a>
+<a class="item" href="words.html" aria-current="page"><span>Words, in plain English</span></a>
+<h2>Hands-on guide</h2>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Go deeper</h2>
+<a class="item" href="deep-1-journey.html"><span class="number">1</span><span>One token's journey</span></a>
+<a class="item" href="deep-2-performance.html"><span class="number">2</span><span>The arithmetic of speed</span></a>
+<a class="item" href="deep-3-kernels.html"><span class="number">3</span><span>Reading the GPU kernels</span></a>
+<a class="item" href="deep-4-numbers.html"><span class="number">4</span><span>Numbers in few bits</span></a>
+<a class="item" href="deep-5-why.html"><span class="number">5</span><span>Why Ember is built this way</span></a>
+<a class="item" href="deep-6-field.html"><span class="number">6</span><span>The wider field</span></a>
+<a class="item" href="deep-7-test.html"><span class="number">7</span><span>Test yourself</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>Words, in plain English</h1>
+<div class="wide"><div class="wide"><table><tbody>
+<tr><td><b>Attention</b></td><td>The step where a token collects information from earlier tokens. <a href="basics-04.html">Lesson 4</a></td></tr>
+<tr><td><b>Backend</b></td><td>The part of an engine that talks to one kind of hardware. Ember has one for the CPU and one for the GPU.</td></tr>
+<tr><td><b>Bandwidth</b></td><td>How many bytes per second can be carried from memory. <a href="basics-09.html">Lesson 9</a></td></tr>
+<tr><td><b>Batch</b></td><td>Several tokens, or several people's tokens, worked on together.</td></tr>
+<tr><td><b>Checkpoint</b></td><td>The files of a model: weights, settings and tokeniser.</td></tr>
+<tr><td><b>Context</b></td><td>The text the model can see right now, counted in tokens.</td></tr>
+<tr><td><b>Decode</b></td><td>Writing the reply, one token at a time.</td></tr>
+<tr><td><b>Dot product</b></td><td>Multiply pairs of numbers and add them up. Says how alike two vectors are. <a href="basics-03.html">Lesson 3</a></td></tr>
+<tr><td><b>Embedding</b></td><td>The vector that belongs to a token.</td></tr>
+<tr><td><b>Engine</b></td><td>The program that runs a model, such as Ember, llama.cpp or MLX.</td></tr>
+<tr><td><b>Feed-forward</b></td><td>The step in a layer where each token is worked on alone.</td></tr>
+<tr><td><b>Float (f32, f16, bf16)</b></td><td>A way to store a number with a decimal point, in 32 or 16 bits.</td></tr>
+<tr><td><b>Greedy</b></td><td>Always picking the likeliest token.</td></tr>
+<tr><td><b>Head</b></td><td>One of several attentions that run side by side.</td></tr>
+<tr><td><b>Inference</b></td><td>Running a finished model, as opposed to training it.</td></tr>
+<tr><td><b>Kernel</b></td><td>A small program that runs on the GPU.</td></tr>
+<tr><td><b>KV cache</b></td><td>Stored keys and values, so that old tokens are not worked out again. <a href="basics-07.html">Lesson 7</a></td></tr>
+<tr><td><b>Layer</b></td><td>One round of attention and feed-forward.</td></tr>
+<tr><td><b>Logits</b></td><td>The raw scores for every possible next token.</td></tr>
+<tr><td><b>Matrix</b></td><td>A table of numbers. Multiplying by it turns one vector into another.</td></tr>
+<tr><td><b>Normalise</b></td><td>Scale a vector to a standard size, so that numbers neither explode nor vanish.</td></tr>
+<tr><td><b>Perplexity</b></td><td>How surprised a model is by a text. Lower is better.</td></tr>
+<tr><td><b>Prefill</b></td><td>Reading the prompt.</td></tr>
+<tr><td><b>Quantisation</b></td><td>Storing weights in fewer bits. <a href="basics-08.html">Lesson 8</a></td></tr>
+<tr><td><b>Sampling</b></td><td>Picking the next token at random, according to the chances.</td></tr>
+<tr><td><b>Softmax</b></td><td>Turns scores into shares that add up to 100%.</td></tr>
+<tr><td><b>Tensor</b></td><td>Any block of numbers: a list, a table or a stack of tables.</td></tr>
+<tr><td><b>Token</b></td><td>A piece of text with a number. <a href="basics-02.html">Lesson 2</a></td></tr>
+<tr><td><b>Transformer</b></td><td>The design with attention and feed-forward layers that nearly all language models use.</td></tr>
+<tr><td><b>Vector</b></td><td>A list of numbers.</td></tr>
+<tr><td><b>Weights</b></td><td>The numbers a model learnt in training. Also called parameters.</td></tr>
+</tbody></table></div></div>
+
+
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

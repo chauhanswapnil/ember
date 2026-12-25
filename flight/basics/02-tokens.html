@@ -1,0 +1,12 @@
+<h1>Text becomes numbers: tokens</h1>
+<p>A computer can only multiply numbers, so text has to become numbers first. It is cut into pieces called <b>tokens</b>, and each token has a fixed number, its <b>id</b>. Common words are one token. Rare words are cut into several.</p>
+<p>Type anything, and see how the real model cuts it:</p>
+<div class="visual" data-visual="tokens"></div>
+<p>Try your own name, a long rare word, an emoji, some code, and the same word with and without a space before it.</p>
+<h2>Why not use letters or whole words?</h2>
+<ul><li><b>Letters:</b> only a few ids are needed, but a text becomes very long, and every piece costs a full run of the model.</li>
+<li><b>Words:</b> texts are short, but there are endless words, names and typos.</li>
+<li><b>Tokens</b> are in between. This model knows 151,936 of them, and can build any text from those.</li></ul>
+<p>In English a token is about four letters, or three quarters of a word. That is why speeds are given in <b>tokens per second</b>, and why a "context of 8,192 tokens" is about 6,000 words.</p>
+<div class="ember">In Ember: <code>src/tokenizer.rs</code>. It starts from single bytes and keeps gluing together the pairs that were most common in training.</div>
+<details><summary>Check yourself: why can models be bad at counting the letters in a word?</summary><p>They never see letters. "strawberry" arrives as a few ids, and nothing in an id says how it is spelled.</p></details>

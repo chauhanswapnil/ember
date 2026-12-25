@@ -1,0 +1,20 @@
+<h1>Serving a model to people</h1>
+<p>So far one person used one model. <b>Serving</b> means that a program keeps a model loaded and answers requests from others, usually over the network. You are using one now: the page you are reading comes from <code>flight/app.py</code>, a tiny server on your own Mac. What happens when you press Send:</p>
+<div class="visual" data-visual="request"></div>
+<p>Showing each token as it is made, and not the whole reply at the end, is called <b>streaming</b>.</p>
+<h2>Many people at once</h2>
+<p>Writing is limited by carrying the weights (lesson 9). But once they are carried, they can be used for several people's tokens in the same step, nearly for free. Doing this is called <b>batching</b>, and it is why big services can be cheap.</p>
+<p>Replies have different lengths. The simple way waits for the longest one before it starts the next group. <b>Continuous batching</b> fills a free place at once. Each square is one token, and each colour is one person:</p>
+<div class="visual" data-visual="batching"></div>
+<h2>What people measure</h2>
+<div class="wide"><table><thead><tr><th>Name</th><th>Question it answers</th><th>What makes it better</th></tr></thead><tbody>
+<tr><td>Time to first token</td><td>How long do I stare at nothing?</td><td>faster prompt reading, reusing the cache</td></tr>
+<tr><td>Tokens per second, per person</td><td>How fast does my reply appear?</td><td>smaller model, more bandwidth</td></tr>
+<tr><td>Throughput</td><td>How many tokens for everybody together?</td><td>larger batches</td></tr>
+<tr><td>Memory per person</td><td>How many people fit?</td><td>a smaller cache</td></tr></tbody></table></div>
+<p>They pull against each other. A larger batch serves more people, but each may wait a little longer. Much of a serving engineer's job is choosing that balance.</p>
+<div class="ember">Ember serves one person at a time and has no batching across people. Programs built for many are vLLM and SGLang: see <code>flight/deep/6-field.md</code>.</div>
+<details><summary>Check yourself: why does each extra person need more memory, if the weights are shared?</summary><p>Everyone has their own conversation, so everyone needs their own KV cache.</p></details>
+<h2>You have the whole picture</h2>
+<p>Text → tokens → vectors → 28 layers of attention and feed-forward → scores → pick one → repeat, with a cache so nothing is done twice.</p>
+<p>Next, do <a href="part-1.html">part 1 of the guide</a>, where you run these things yourself. If a word there is new, the <a href="words.html">word list</a> has it.</p>

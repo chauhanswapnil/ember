@@ -1,0 +1,9 @@
+<h1>Picking a word: temperature</h1>
+<p>The model gives chances. Your program picks. Always taking the likeliest token is called <b>greedy</b>: it gives the same answer every time, but can sound flat or get stuck in a loop.</p>
+<p>The other way is to roll dice, with likelier tokens getting more sides. <b>Temperature</b> changes how fair the dice are. <b>Top-p</b> throws away the unlikely tail before rolling.</p>
+<p>The text so far is "For lunch I had". Move the sliders and roll:</p>
+<div class="visual" data-visual="temperature"></div>
+<ul><li><b>Near 0:</b> almost always the favourite. Good for code and facts.</li><li><b>Around 0.7:</b> natural and varied. A common default.</li><li><b>Above 1:</b> surprising, then nonsense.</li></ul>
+<p>The sum is simple: divide every score by the temperature, then do softmax. Dividing by a small number makes the differences larger.</p>
+<div class="ember">In Ember: <code>pick</code> in <code>examples/sampling/mod.rs</code>. Adding top-p is your first exercise, in part 1 of the guide.</div>
+<details><summary>Check yourself: does temperature change the model?</summary><p>No. The weights and scores are the same. It only changes how one token is picked from the scores.</p></details>

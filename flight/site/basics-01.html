@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>A model guesses the next word · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<link rel="stylesheet" href="basics.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" class="served">Chat</a><a href="/inside" class="served">Inside</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>From zero</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="basics-01.html" aria-current="page"><span class="number">1</span><span>A model guesses the next word</span></a>
+<a class="item" href="basics-02.html"><span class="number">2</span><span>Text becomes numbers: tokens</span></a>
+<a class="item" href="basics-03.html"><span class="number">3</span><span>Numbers with meaning: vectors</span></a>
+<a class="item" href="basics-04.html"><span class="number">4</span><span>Words look at each other: attention</span></a>
+<a class="item" href="basics-05.html"><span class="number">5</span><span>Thinking in steps: layers</span></a>
+<a class="item" href="basics-06.html"><span class="number">6</span><span>Picking a word: temperature</span></a>
+<a class="item" href="basics-07.html"><span class="number">7</span><span>Not doing work twice: the KV cache</span></a>
+<a class="item" href="basics-08.html"><span class="number">8</span><span>Making it fit: memory and quantisation</span></a>
+<a class="item" href="basics-09.html"><span class="number">9</span><span>What makes it fast or slow</span></a>
+<a class="item" href="basics-10.html"><span class="number">10</span><span>Serving a model to people</span></a>
+<a class="item" href="words.html"><span>Words, in plain English</span></a>
+<h2>Hands-on guide</h2>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Go deeper</h2>
+<a class="item" href="deep-1-journey.html"><span class="number">1</span><span>One token's journey</span></a>
+<a class="item" href="deep-2-performance.html"><span class="number">2</span><span>The arithmetic of speed</span></a>
+<a class="item" href="deep-3-kernels.html"><span class="number">3</span><span>Reading the GPU kernels</span></a>
+<a class="item" href="deep-4-numbers.html"><span class="number">4</span><span>Numbers in few bits</span></a>
+<a class="item" href="deep-5-why.html"><span class="number">5</span><span>Why Ember is built this way</span></a>
+<a class="item" href="deep-6-field.html"><span class="number">6</span><span>The wider field</span></a>
+<a class="item" href="deep-7-test.html"><span class="number">7</span><span>Test yourself</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<p class="part">Lesson 1 of 10</p><h1>A model guesses the next word</h1>
+<p>A <b>language model</b> is a program that does one thing: it looks at some text and guesses what comes next. ChatGPT, Claude and the models on this Mac all work this way.</p>
+<p>It doesn't give one answer. It gives every possible next piece of text a <b>chance</b>. Something then picks one, adds it to the text, and the model guesses again. A whole essay is that loop, repeated hundreds of times.</p>
+<p>Try it. This is the real Qwen3-0.6B on your Mac. Click a guess to add it.</p>
+<div class="visual" data-visual="guess"></div>
+<h2>Where do the guesses come from?</h2>
+<p>From <b>weights</b>: a long list of numbers. This model has 596 million of them. While it was being <b>trained</b>, it read an enormous amount of text and was corrected after each guess, by changing the weights a tiny bit. After a huge amount of text, the weights hold grammar, facts and habits.</p>
+<p>Training is finished before you download a model. Running it with fixed weights is called <b>inference</b>. That is all Ember does, and it is what you are learning here.</p>
+<p>So a model is just two things:</p>
+<ul><li>a big file of numbers, such as <code>models/Qwen3-0.6B-4bit/model.safetensors</code></li>
+<li>a recipe that says how to multiply and add them, in <a href="src-model-rs.html"><code>src/model.rs</code></a></li></ul>
+<details><summary>Check yourself: is a chat something different?</summary><p>No. A chat is one long text with marks for who is speaking. The model guesses what comes after "assistant:". When it guesses a special "I am done" piece, the program stops.</p></details>
+
+<footer><button class="done" data-part="basics-01.html">Mark as done</button><a href="basics-02.html">Next: Text becomes numbers: tokens</a></footer><script src="basics.js"></script>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>
