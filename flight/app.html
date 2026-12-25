@@ -28,6 +28,7 @@
   .assistant { margin-top: 14px; }
   pre { white-space: pre; overflow-x: auto; background: var(--mine); border-radius: 6px;
         padding: 10px 12px; margin: 8px 0; font: 13.5px/1.5 ui-monospace, Menlo, monospace; }
+  code { font: 0.9em ui-monospace, Menlo, monospace; background: var(--mine); border-radius: 4px; padding: 1px 4px; }
   details { color: var(--soft); font-size: 14px; margin-bottom: 8px; }
   .note { color: var(--soft); font-size: 13px; margin-top: 6px; }
   .error { color: var(--accent); }
@@ -76,7 +77,15 @@ function draw(node, reply) {
     details.open = open ?? false;
   }
   text.split(/^ *```.*\n?/m).forEach((part, i) => {
-    if (part.trim()) make(node, i % 2 ? "pre" : "div", i % 2 ? "" : "text", part.replace(/^\n+|\s+$/g, ""));
+    part = part.replace(/^\n+|\s+$/g, "");
+    if (!part) return;
+    if (i % 2) return make(node, "pre", "", part);
+    const block = make(node, "div", "text");
+    for (const bit of part.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/)) {
+      if (/^\*\*.+\*\*$/.test(bit)) make(block, "strong", "", bit.slice(2, -2));
+      else if (/^`.+`$/.test(bit)) make(block, "code", "", bit.slice(1, -1));
+      else block.append(bit);
+    }
   });
 }
 
