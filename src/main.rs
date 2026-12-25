@@ -16,7 +16,7 @@ use ember::verify::Reference;
 
 /// How far a logit of a real model may be from the reference's. How this value
 /// was chosen is in `docs/correctness.md`.
-const TOLERANCE: f32 = 1e-3;
+const TOLERANCE: f32 = 5e-4;
 
 const USAGE: &str = "\
 usage: ember generate --model DIR --prompt TEXT [--max-tokens N]

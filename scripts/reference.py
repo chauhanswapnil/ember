@@ -5,6 +5,9 @@
 Runs in 32-bit floats on the CPU with the plain ("eager") attention code. With
 --rounding it also runs in 64-bit floats and reports how far the 32-bit logits
 are from those, which is the error that rounding alone causes.
+
+--every N keeps the logits of every Nth token only, so that the reference is
+small enough to commit.
 """
 
 import argparse
@@ -76,6 +79,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--prompts", type=Path, default=Path(__file__).with_name("prompts.json"))
     parser.add_argument("--new-tokens", type=int, default=256)
+    parser.add_argument("--every", type=int, default=1)
     parser.add_argument("--rounding", action="store_true")
     args = parser.parse_args()
 
@@ -108,8 +112,9 @@ def main():
             source["rounding"] = max(error, source.get("rounding", 0.0))
 
     args.out.mkdir(parents=True, exist_ok=True)
-    save_file(logits, args.out / "logits.safetensors")
-    reference = {"source": source, "cases": cases}
+    kept = {name: rows[:, :: args.every].contiguous() for name, rows in logits.items()}
+    save_file(kept, args.out / "logits.safetensors")
+    reference = {"source": source, "logits_every": args.every, "cases": cases}
     text = json.dumps(reference, ensure_ascii=False, separators=(",", ":"))
     (args.out / "reference.json").write_text(text + "\n")
 

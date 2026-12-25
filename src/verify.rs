@@ -20,6 +20,8 @@ use crate::tokenizer::Tokenizer;
 pub struct Reference {
     cases: Vec<Case>,
     logits: SafeTensors,
+    /// Prompt logits were kept for every token id that is a multiple of this.
+    logits_every: usize,
 }
 
 struct Case {
@@ -110,9 +112,10 @@ impl Reference {
     pub fn load(directory: &Path) -> Result<Self> {
         let path = directory.join("reference.json");
         let text = fs::read_to_string(&path).map_err(|e| Error::in_file(&path, e))?;
-        let cases = parse_cases(&text).map_err(|e| Error::in_file(&path, e))?;
+        let (cases, logits_every) = parse(&text).map_err(|e| Error::in_file(&path, e))?;
         Ok(Reference {
             cases,
+            logits_every,
             logits: SafeTensors::open(&directory.join("logits.safetensors"))?,
         })
     }
@@ -146,7 +149,9 @@ impl Reference {
         let prompt = &case.tokens;
         let mut cache = KvCache::new(model.config(), prompt.len() + case.greedy.len())?;
 
-        let (rows, expected) = self.logits.f32_rows(&case.name, vocab_size)?;
+        let (rows, expected) = self
+            .logits
+            .f32_rows(&case.name, vocab_size.div_ceil(self.logits_every))?;
         if rows != prompt.len() {
             bail!(
                 "{}: {rows} rows of logits for {} tokens",
@@ -155,7 +160,10 @@ impl Reference {
             );
         }
         let actual = model.forward(prompt, &mut cache, Logits::All)?;
-        let prompt_difference = largest_difference(actual.iter().zip(expected));
+        let kept = actual
+            .chunks(vocab_size)
+            .flat_map(|row| row.iter().step_by(self.logits_every));
+        let prompt_difference = largest_difference(kept.zip(expected));
 
         // With the cache on: one new token at a time.
         let mut greedy = Greedy::Identical {
@@ -218,17 +226,21 @@ fn largest_difference<'a>(pairs: impl Iterator<Item = (&'a f32, &'a f32)>) -> f3
         .fold(0.0, f32::max)
 }
 
-fn parse_cases(text: &str) -> Result<Vec<Case>> {
+/// The cases, and the spacing of the token ids whose logits were kept.
+fn parse(text: &str) -> Result<(Vec<Case>, usize)> {
     let json: Value =
         serde_json::from_str(text).map_err(|e| Error::new(format!("not valid JSON: {e}")))?;
-    let cases = json["cases"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    cases
+    let Some(logits_every @ 1..) = json["logits_every"].as_u64() else {
+        bail!("logits_every is {}", json["logits_every"]);
+    };
+    let Some(cases) = json["cases"].as_array() else {
+        bail!("cases are missing");
+    };
+    let cases = cases
         .iter()
         .map(|case| parse_case(case).ok_or_else(|| Error::new("malformed case")))
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((cases, logits_every as usize))
 }
 
 fn parse_case(case: &Value) -> Option<Case> {
