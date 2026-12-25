@@ -37,6 +37,33 @@ up in an order that does not depend on how many tokens run together or on the
 number of threads. Keep it that way: it turns "are these close enough?" into a
 yes-or-no question.
 
+## Metal
+
+The GPU adds numbers in a different order for one token than for many, and rounds
+`exp` differently from the CPU. So it cannot be equal bit for bit, and its checks
+have limits of their own:
+
+| Cache | Logits against the reference | Cache on against off |
+| --- | --- | --- |
+| 32-bit | 0.0005, as for the CPU | 0.002 |
+| 16-bit | 0.05 | 0.1 |
+
+The first is unchanged. The other three were set after the first run on a GPU
+failed the limit of 0.0005, once we knew why:
+
+- **Cache on and off.** This check covers every logit at every generated position,
+  and a few positions are far more sensitive than the rest. At one of them,
+  Transformers' own output moves by 0.0007 when its cache is switched on. The
+  largest difference on Metal was 0.001. The limit is three times what
+  Transformers does.
+- **16-bit cache.** A tiny difference before rounding can move a cached value to
+  the next 16-bit step, which is thousands of times larger. Changing the CPU's
+  cached values by a millionth moves its own logits by up to 0.019, and by 0.036
+  with the cache on against off. Metal's differences were 0.018 and 0.045. The
+  limits are about three times the CPU's figures.
+
+The 32-bit check is the one that shows the kernels are right.
+
 ## Tokeniser
 
 Beyond the prompts, Ember agrees with the `tokenizers` library, using Qwen3's own

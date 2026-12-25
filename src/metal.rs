@@ -38,8 +38,9 @@ const LANES: usize = 32;
 /// on whole blocks of tokens.
 const ROW_MULTIPLE: usize = 16;
 
-/// SIMD-groups that share a head in `attend_one`.
-const ATTENTION_SIMDGROUPS: usize = 8;
+/// SIMD-groups in a threadgroup of `attend_one`, times the heads that it computes.
+/// Together they fill half of the 32 KB of threadgroup memory.
+const ATTENTION_SIMDGROUPS: usize = 32;
 
 /// The GPU gets work after this many kernels, instead of waiting for the whole
 /// pass to be recorded.
@@ -659,6 +660,9 @@ impl Backend for Metal {
             capacity,
         } = cache.shape;
         let (tokens, heads) = (queries.rows, queries.cols / head_dim);
+        if heads > 4 * kv_heads {
+            bail!("the Metal backend supports up to 4 heads per key-value head");
+        }
         assert!(first_position + tokens <= capacity);
         assert_eq!((keys.rows, keys.cols), (tokens, kv_heads * head_dim));
         assert_eq!((values.rows, values.cols), (tokens, kv_heads * head_dim));
@@ -694,20 +698,19 @@ impl Backend for Metal {
         let out = self.new_tensor(tokens, queries.cols)?;
         let head_bytes = head_dim * size_of::<f32>();
         let (kernel, scratch, grid) = if tokens == 1 {
+            let sharing = heads / kv_heads;
+            let simdgroups = ATTENTION_SIMDGROUPS / sharing;
             let scratch = [
-                ATTENTION_SIMDGROUPS * head_bytes,
-                ATTENTION_SIMDGROUPS * size_of::<[f32; 2]>(),
+                simdgroups * sharing * head_bytes,
+                simdgroups * size_of::<[[f32; 4]; 2]>(),
             ];
-            let grid = Grid::Groups([heads, 1, 1], ATTENTION_SIMDGROUPS);
-            (one, scratch, grid)
+            (one, scratch, Grid::Groups([kv_heads, 1, 1], simdgroups))
         } else {
-            // 32 keys or values, and their scores for 32 tokens.
-            let scratch = [32 * head_bytes, 32 * 32 * size_of::<f32>()];
-            (
-                batch,
-                scratch,
-                Grid::Groups([heads, tokens.div_ceil(32), 1], 4),
-            )
+            // 32 keys or values. For each token, its scores for them, the highest
+            // score and the total weight.
+            let scratch = [32 * head_bytes, 64 * (32 + 2) * size_of::<f32>()];
+            let groups = [heads, tokens.div_ceil(64), 1];
+            (batch, scratch, Grid::Groups(groups, 4))
         };
         self.record(Dispatch {
             kernel,

@@ -195,7 +195,12 @@ mod metal {
     fn matches_the_cpu_for_every_batch_size() {
         let (gpu, tokens) = (model(), tokens());
         let cpu = Model::load(&fixture("../tiny-4bit")).unwrap();
-        for precision in [Precision::Full, Precision::Half] {
+        // Rounding to 16 bits turns a tiny difference into a whole step now and then:
+        // changing cached values by a millionth moves the CPU's own output by 4e-4.
+        for (precision, tolerance) in [
+            (Precision::Full, TOLERANCE.reference),
+            (Precision::Half, 1e-3),
+        ] {
             let mut cache = cpu.new_cache(tokens.len(), precision).unwrap();
             let expected = cpu.forward(&tokens, &mut cache, Logits::All).unwrap();
             for batch in [1, 2, 7, 16, 31, 32, 33, 64, 150] {
@@ -205,7 +210,7 @@ mod metal {
                     .unwrap();
                 let difference = difference(&actual, &expected);
                 println!("batches of {batch}, {precision:?} cache: {difference:e}");
-                assert!(difference <= TOLERANCE.reference, "batches of {batch}");
+                assert!(difference <= tolerance, "batches of {batch}");
             }
         }
     }
@@ -221,6 +226,6 @@ mod metal {
         let actual = model
             .forward(&tokens[40..], &mut cache, Logits::Last)
             .unwrap();
-        assert!(difference(&actual, &expected) <= TOLERANCE.reference);
+        assert!(difference(&actual, &expected) <= 1e-3);
     }
 }

@@ -20,9 +20,16 @@ use ember::session::{self, Replay};
 use ember::tokenizer::Tokenizer;
 use ember::verify::{Reference, Tolerance};
 
-/// How far a logit of a real model may be from the reference's. How this value
-/// was chosen is in `docs/correctness.md`.
-const TOLERANCE: f32 = 5e-4;
+/// How far logits of a real model may be apart. How these values were chosen is
+/// in `docs/correctness.md`.
+fn tolerance(exact: bool, precision: Precision) -> Tolerance {
+    let (reference, cache) = match (exact, precision) {
+        (true, _) => (5e-4, 0.0),
+        (false, Precision::Full) => (5e-4, 2e-3),
+        (false, Precision::Half) => (5e-2, 1e-1),
+    };
+    Tolerance { reference, cache }
+}
 
 const USAGE: &str = "\
 usage: ember generate   --model DIR --prompt TEXT [--max-tokens N]
@@ -185,11 +192,11 @@ fn verify<B: Backend>(backend: B, mut options: Options) -> Result<ExitCode> {
         _ => return Err(Error::new("verify needs either --reference or --prompts")),
     };
 
-    let tolerance = Tolerance {
-        reference: TOLERANCE,
-        cache: if B::EXACT { 0.0 } else { TOLERANCE },
-    };
-    println!("logit tolerance {TOLERANCE:e}");
+    let tolerance = tolerance(B::EXACT, precision);
+    println!(
+        "tolerance {:e}, with the cache on and off {:e}",
+        tolerance.reference, tolerance.cache
+    );
     let passed = reference.check(&model, &tokenizer, tolerance, precision, |report| {
         println!("{report}")
     })?;

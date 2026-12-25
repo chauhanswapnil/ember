@@ -350,9 +350,10 @@ template <typename Stored>
     cached_values[to] = Stored(values[from]);
 }
 
-// One token. A threadgroup computes one head and its SIMD-groups take turns at
-// the positions. Each keeps a softmax going over the scores it has seen: when a
-// higher score turns up, everything so far is scaled down to match.
+// One token. A threadgroup computes the heads that share a key-value head, so that
+// each key and value is read from memory once for all of them. Its SIMD-groups take
+// turns at the positions. Each keeps a softmax going over the scores it has seen:
+// when a higher score turns up, everything so far is scaled down to match.
 template <typename Stored>
 [[kernel]] void attend_one(constant AttentionParams &p [[buffer(0)]],
                            device const float4 *queries [[buffer(1)]],
@@ -360,71 +361,79 @@ template <typename Stored>
                            device const Stored *values [[buffer(3)]],
                            device float4 *out [[buffer(4)]],
                            threadgroup float4 *partial [[threadgroup(0)]],
-                           threadgroup float2 *totals [[threadgroup(1)]],
-                           uint head [[threadgroup_position_in_grid]],
+                           threadgroup float4 *totals [[threadgroup(1)]],
+                           uint kv_head [[threadgroup_position_in_grid]],
                            uint simdgroup [[simdgroup_index_in_threadgroup]],
                            uint simdgroups [[simdgroups_per_threadgroup]],
                            uint lane [[thread_index_in_simdgroup]]) {
-    // Up to 512 values per head, 4 per lane at a time. The host checks this.
-    constexpr uint STEPS = 4;
+    // Up to 4 heads that share, and up to 128 values per head, so that each lane
+    // has at most 4. The host checks this.
+    constexpr uint SHARING = 4;
+    uint heads = p.heads / p.kv_heads;
     uint width = p.head_dim / 4;
-    uint steps = (width + LANES - 1) / LANES;
-    uint start = head / (p.heads / p.kv_heads) * p.capacity * width;
+    bool used = lane < width;
+    uint start = kv_head * p.capacity * width + lane;
+    uint first_head = kv_head * heads * width + lane;
     float scale = rsqrt(float(p.head_dim));
 
-    float4 query[STEPS], sums[STEPS];
-    for (uint s = 0; s < steps; s++) {
-        uint i = lane + s * LANES;
-        query[s] = i < width ? queries[head * width + i] * scale : float4(0);
-        sums[s] = 0;
+    float4 query[SHARING], sums[SHARING];
+    for (uint h = 0; h < SHARING; h++) {
+        query[h] = used && h < heads ? queries[first_head + h * width] * scale : float4(0);
+        sums[h] = 0;
     }
-    float highest = LOWEST, total = 0;
+    // One value for each head.
+    float4 highest = LOWEST, total = 0;
     for (uint position = simdgroup; position <= p.first_position; position += simdgroups) {
-        uint row = start + position * width;
-        float score = 0;
-        for (uint i = lane, s = 0; i < width; i += LANES, s++) {
-            score += dot(query[s], float4(keys[row + i]));
-        }
-        score = simd_sum(score);
-        float higher = max(highest, score);
-        float rescale = exp(highest - higher), weight = exp(score - higher);
+        uint at = start + position * width;
+        float4 key = used ? float4(keys[at]) : float4(0);
+        float4 score = simd_sum(
+            float4(dot(query[0], key), dot(query[1], key), dot(query[2], key), dot(query[3], key)));
+        float4 higher = max(highest, score);
+        float4 rescale = exp(highest - higher), weight = exp(score - higher);
         highest = higher;
         total = total * rescale + weight;
-        for (uint i = lane, s = 0; i < width; i += LANES, s++) {
-            sums[s] = sums[s] * rescale + weight * float4(values[row + i]);
+        float4 value = used ? float4(values[at]) : float4(0);
+        for (uint h = 0; h < heads; h++) {
+            sums[h] = sums[h] * rescale[h] + weight[h] * value;
         }
     }
 
-    for (uint i = lane, s = 0; i < width; i += LANES, s++) {
-        partial[simdgroup * width + i] = sums[s];
+    if (used) {
+        for (uint h = 0; h < heads; h++) {
+            partial[(simdgroup * heads + h) * width + lane] = sums[h];
+        }
     }
     if (lane == 0) {
-        totals[simdgroup] = float2(highest, total);
+        totals[simdgroup * 2] = highest;
+        totals[simdgroup * 2 + 1] = total;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (simdgroup != 0) {
+    if (simdgroup != 0 || !used) {
         return;
     }
     highest = LOWEST;
     for (uint s = 0; s < simdgroups; s++) {
-        highest = max(highest, totals[s].x);
+        highest = max(highest, totals[s * 2]);
     }
     total = 0;
-    for (uint s = 0; s < simdgroups; s++) {
-        total += totals[s].y * exp(totals[s].x - highest);
+    for (uint h = 0; h < heads; h++) {
+        sums[h] = 0;
     }
-    for (uint i = lane; i < width; i += LANES) {
-        float4 sum = 0;
-        for (uint s = 0; s < simdgroups; s++) {
-            sum += partial[s * width + i] * exp(totals[s].x - highest);
+    for (uint s = 0; s < simdgroups; s++) {
+        float4 rescale = exp(totals[s * 2] - highest);
+        total += totals[s * 2 + 1] * rescale;
+        for (uint h = 0; h < heads; h++) {
+            sums[h] += partial[(s * heads + h) * width + lane] * rescale[h];
         }
-        out[head * width + i] = sum / total;
+    }
+    for (uint h = 0; h < heads; h++) {
+        out[first_head + h * width] = sums[h] / total[h];
     }
 }
 
-// Many tokens. A threadgroup of four SIMD-groups computes one head for 32
-// tokens, and each SIMD-group 8 of them. Works through the positions 32 at a
-// time with the same running softmax as `attend_one`, one for each token.
+// Many tokens. A threadgroup of four SIMD-groups computes one head for 64 tokens,
+// and each SIMD-group 16 of them. Works through the positions 32 at a time with the
+// same running softmax as `attend_one`, one for each token.
 template <typename Stored>
 [[kernel]] void attend_batch(constant AttentionParams &p [[buffer(0)]],
                              device const float *queries [[buffer(1)]],
@@ -437,32 +446,34 @@ template <typename Stored>
                              uint thread_index [[thread_index_in_threadgroup]],
                              uint simdgroup [[simdgroup_index_in_threadgroup]],
                              uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint POSITIONS = 32;
+    constexpr uint POSITIONS = 32, TOKENS = 16;
     // Up to 128 values per head. The host checks this.
     constexpr uint BLOCKS = 16;
     uint head = threadgroup_index.x;
-    uint group_token = threadgroup_index.y * 32;
-    uint first_token = group_token + simdgroup * 8;
+    uint group_token = threadgroup_index.y * 4 * TOKENS;
+    uint first_token = group_token + simdgroup * TOKENS;
     uint blocks = p.head_dim / 8;
     uint start = head / (p.heads / p.kv_heads) * p.capacity * (p.head_dim / 4);
-    uint end = p.first_position + min(group_token + 32, p.tokens);
+    uint end = p.first_position + min(group_token + 4 * TOKENS, p.tokens);
     uint row_length = p.heads * p.head_dim;
+    uint first_query = first_token * row_length + head * p.head_dim;
     bool has_tokens = first_token < p.tokens;
     float scale = rsqrt(float(p.head_dim));
-    threadgroup float *scores = scratch + simdgroup * 8 * POSITIONS;
 
-    simdgroup_float8x8 query[BLOCKS], sums[BLOCKS];
-    for (uint b = 0; b < blocks; b++) {
-        sums[b] = make_filled_simdgroup_matrix<float, 8>(0.0f);
-        if (has_tokens) {
-            simdgroup_load(query[b], queries + first_token * row_length + head * p.head_dim + b * 8,
-                           row_length);
-        }
+    // Scores by token and position, then the highest score and the total weight of
+    // each token. All lanes agree on those, so one of them writes.
+    threadgroup float *scores = scratch + simdgroup * TOKENS * (POSITIONS + 2);
+    threadgroup float *highest = scores + TOKENS * POSITIONS;
+    threadgroup float *totals = highest + TOKENS;
+    if (lane < TOKENS) {
+        highest[lane] = LOWEST;
+        totals[lane] = 0;
     }
-    float highest[8], totals[8];
-    for (uint t = 0; t < 8; t++) {
-        highest[t] = LOWEST;
-        totals[t] = 0;
+
+    simdgroup_float8x8 sums[2][BLOCKS];
+    for (uint b = 0; b < blocks; b++) {
+        sums[0][b] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+        sums[1][b] = make_filled_simdgroup_matrix<float, 8>(0.0f);
     }
 
     for (uint position = 0; position < end; position += POSITIONS) {
@@ -476,15 +487,32 @@ template <typename Stored>
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (has_tokens) {
-            for (uint k = 0; k < POSITIONS; k += 8) {
-                simdgroup_float8x8 products = make_filled_simdgroup_matrix<float, 8>(0.0f);
-                for (uint b = 0; b < blocks; b++) {
-                    simdgroup_float8x8 key;
-                    simdgroup_load(key, history + k * p.head_dim + b * 8, p.head_dim, ulong2(0, 0),
-                                   true);
-                    simdgroup_multiply_accumulate(products, query[b], key, products);
+            simdgroup_float8x8 products[2][POSITIONS / 8];
+            for (uint k = 0; k < POSITIONS / 8; k++) {
+                products[0][k] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+                products[1][k] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+            }
+            for (uint b = 0; b < blocks; b++) {
+                simdgroup_float8x8 query[2], key[POSITIONS / 8];
+                for (uint t = 0; t < 2; t++) {
+                    simdgroup_load(query[t], queries + first_query + t * 8 * row_length + b * 8,
+                                   row_length);
                 }
-                simdgroup_store(products, scores + k, POSITIONS);
+                for (uint k = 0; k < POSITIONS / 8; k++) {
+                    simdgroup_load(key[k], history + k * 8 * p.head_dim + b * 8, p.head_dim,
+                                   ulong2(0, 0), true);
+                }
+                for (uint t = 0; t < 2; t++) {
+                    for (uint k = 0; k < POSITIONS / 8; k++) {
+                        simdgroup_multiply_accumulate(products[t][k], query[t], key[k],
+                                                      products[t][k]);
+                    }
+                }
+            }
+            for (uint t = 0; t < 2; t++) {
+                for (uint k = 0; k < POSITIONS / 8; k++) {
+                    simdgroup_store(products[t][k], scores + t * 8 * POSITIONS + k * 8, POSITIONS);
+                }
             }
         }
 
@@ -497,44 +525,54 @@ template <typename Stored>
             continue;
         }
 
-        // Each lane has one position's scores for all 8 tokens.
-        float rescale[8];
+        // Each lane has one position's scores for all tokens.
+        float rescale[TOKENS];
         bool any_higher = false;
-        for (uint t = 0; t < 8; t++) {
+        for (uint t = 0; t < TOKENS; t++) {
             uint token = first_token + t;
             bool visible = position + lane <= p.first_position + token && token < p.tokens;
             float score = visible ? scores[t * POSITIONS + lane] * scale : LOWEST;
-            float higher = max(highest[t], simd_max(score));
+            float before = highest[t];
+            float higher = max(before, simd_max(score));
             float weight = visible ? exp(score - higher) : 0;
+            float total = simd_sum(weight);
             scores[t * POSITIONS + lane] = weight;
-            rescale[t] = exp(highest[t] - higher);
-            any_higher = any_higher || higher > highest[t];
-            highest[t] = higher;
-            totals[t] = totals[t] * rescale[t] + simd_sum(weight);
+            rescale[t] = exp(before - higher);
+            any_higher = any_higher || higher > before;
+            if (lane == 0) {
+                highest[t] = higher;
+                totals[t] = totals[t] * rescale[t] + total;
+            }
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
 
-        simdgroup_float8x8 weights[POSITIONS / 8];
-        for (uint k = 0; k < POSITIONS / 8; k++) {
-            simdgroup_load(weights[k], scores + k * 8, POSITIONS);
+        simdgroup_float8x8 weights[2][POSITIONS / 8];
+        for (uint t = 0; t < 2; t++) {
+            for (uint k = 0; k < POSITIONS / 8; k++) {
+                simdgroup_load(weights[t][k], scores + t * 8 * POSITIONS + k * 8, POSITIONS);
+            }
         }
         if (any_higher && position > 0) {
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-            simdgroup_float8x8 diagonal;
-            for (uint i = lane; i < 64; i += LANES) {
-                scores[i] = i / 8 == i % 8 ? rescale[i / 8] : 0;
-            }
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-            simdgroup_load(diagonal, scores, 8);
-            for (uint b = 0; b < blocks; b++) {
-                sums[b] = diagonal * sums[b];
+            for (uint t = 0; t < 2; t++) {
+                simdgroup_float8x8 diagonal;
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint i = lane; i < 64; i += LANES) {
+                    scores[i] = i / 8 == i % 8 ? rescale[t * 8 + i / 8] : 0;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                simdgroup_load(diagonal, scores, 8);
+                for (uint b = 0; b < blocks; b++) {
+                    sums[t][b] = diagonal * sums[t][b];
+                }
             }
         }
         for (uint b = 0; b < blocks; b++) {
             for (uint k = 0; k < POSITIONS / 8; k++) {
                 simdgroup_float8x8 value;
                 simdgroup_load(value, history + k * 8 * p.head_dim + b * 8, p.head_dim);
-                simdgroup_multiply_accumulate(sums[b], weights[k], value, sums[b]);
+                for (uint t = 0; t < 2; t++) {
+                    simdgroup_multiply_accumulate(sums[t][b], weights[t][k], value, sums[t][b]);
+                }
             }
         }
     }
@@ -542,17 +580,19 @@ template <typename Stored>
     if (!has_tokens) {
         return;
     }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint i = lane; i < 64; i += LANES) {
-        bool used = i / 8 == i % 8 && totals[i / 8] > 0;
-        scores[i] = used ? 1 / totals[i / 8] : 0;
-    }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    simdgroup_float8x8 diagonal;
-    simdgroup_load(diagonal, scores, 8);
-    for (uint b = 0; b < blocks; b++) {
-        simdgroup_store(diagonal * sums[b],
-                        out + first_token * row_length + head * p.head_dim + b * 8, row_length);
+    for (uint t = 0; t < 2; t++) {
+        simdgroup_float8x8 diagonal;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = lane; i < 64; i += LANES) {
+            float total = totals[t * 8 + i / 8];
+            scores[i] = i / 8 == i % 8 && total > 0 ? 1 / total : 0;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_load(diagonal, scores, 8);
+        for (uint b = 0; b < blocks; b++) {
+            simdgroup_store(diagonal * sums[t][b],
+                            out + first_query + t * 8 * row_length + b * 8, row_length);
+        }
     }
 }
 
