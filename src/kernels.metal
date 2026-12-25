@@ -431,19 +431,17 @@ template <typename Stored>
     }
 }
 
-// Many tokens. A threadgroup of four SIMD-groups computes one head for 64 tokens,
-// and each SIMD-group 16 of them. Works through the positions 32 at a time with the
-// same running softmax as `attend_one`, one for each token.
+// Many tokens. Each SIMD-group computes one head for 16 tokens. It works through the
+// positions 32 at a time with the same running softmax as `attend_one`, one for each
+// token.
 template <typename Stored>
 [[kernel]] void attend_batch(constant AttentionParams &p [[buffer(0)]],
                              device const float *queries [[buffer(1)]],
                              device const Stored *keys [[buffer(2)]],
                              device const Stored *values [[buffer(3)]],
                              device float *out [[buffer(4)]],
-                             threadgroup float *history [[threadgroup(0)]],
-                             threadgroup float *scratch [[threadgroup(1)]],
+                             threadgroup float *scratch [[threadgroup(0)]],
                              uint2 threadgroup_index [[threadgroup_position_in_grid]],
-                             uint thread_index [[thread_index_in_threadgroup]],
                              uint simdgroup [[simdgroup_index_in_threadgroup]],
                              uint lane [[thread_index_in_simdgroup]]) {
     constexpr uint POSITIONS = 32, TOKENS = 16;
@@ -453,11 +451,13 @@ template <typename Stored>
     uint group_token = threadgroup_index.y * 4 * TOKENS;
     uint first_token = group_token + simdgroup * TOKENS;
     uint blocks = p.head_dim / 8;
-    uint start = head / (p.heads / p.kv_heads) * p.capacity * (p.head_dim / 4);
-    uint end = p.first_position + min(group_token + 4 * TOKENS, p.tokens);
+    uint start = head / (p.heads / p.kv_heads) * p.capacity * p.head_dim;
+    uint end = p.first_position + min(first_token + TOKENS, p.tokens);
     uint row_length = p.heads * p.head_dim;
     uint first_query = first_token * row_length + head * p.head_dim;
-    bool has_tokens = first_token < p.tokens;
+    if (first_token >= p.tokens) {
+        return;
+    }
     float scale = rsqrt(float(p.head_dim));
 
     // Scores by token and position, then the highest score and the total weight of
@@ -477,29 +477,23 @@ template <typename Stored>
     }
 
     for (uint position = 0; position < end; position += POSITIONS) {
-        uint length = POSITIONS * p.head_dim / 4;
-        threadgroup float4 *copy = (threadgroup float4 *)history;
-        uint from = start + position * (p.head_dim / 4);
+        uint from = start + position * p.head_dim;
 
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = thread_index; i < length; i += 4 * LANES) {
-            copy[i] = float4(keys[from + i]);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (has_tokens) {
+        {
             simdgroup_float8x8 products[2][POSITIONS / 8];
             for (uint k = 0; k < POSITIONS / 8; k++) {
                 products[0][k] = make_filled_simdgroup_matrix<float, 8>(0.0f);
                 products[1][k] = make_filled_simdgroup_matrix<float, 8>(0.0f);
             }
             for (uint b = 0; b < blocks; b++) {
-                simdgroup_float8x8 query[2], key[POSITIONS / 8];
+                simdgroup_float8x8 query[2];
+                simdgroup_matrix<Stored, 8, 8> key[POSITIONS / 8];
                 for (uint t = 0; t < 2; t++) {
                     simdgroup_load(query[t], queries + first_query + t * 8 * row_length + b * 8,
                                    row_length);
                 }
                 for (uint k = 0; k < POSITIONS / 8; k++) {
-                    simdgroup_load(key[k], history + k * 8 * p.head_dim + b * 8, p.head_dim,
+                    simdgroup_load(key[k], keys + from + k * 8 * p.head_dim + b * 8, p.head_dim,
                                    ulong2(0, 0), true);
                 }
                 for (uint t = 0; t < 2; t++) {
@@ -516,14 +510,7 @@ template <typename Stored>
             }
         }
 
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = thread_index; i < length; i += 4 * LANES) {
-            copy[i] = float4(values[from + i]);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (!has_tokens) {
-            continue;
-        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
 
         // Each lane has one position's scores for all tokens.
         float rescale[TOKENS];
@@ -568,8 +555,8 @@ template <typename Stored>
         }
         for (uint b = 0; b < blocks; b++) {
             for (uint k = 0; k < POSITIONS / 8; k++) {
-                simdgroup_float8x8 value;
-                simdgroup_load(value, history + k * 8 * p.head_dim + b * 8, p.head_dim);
+                simdgroup_matrix<Stored, 8, 8> value;
+                simdgroup_load(value, values + from + k * 8 * p.head_dim + b * 8, p.head_dim);
                 for (uint t = 0; t < 2; t++) {
                     simdgroup_multiply_accumulate(sums[t][b], weights[t][k], value, sums[t][b]);
                 }
@@ -577,9 +564,6 @@ template <typename Stored>
         }
     }
 
-    if (!has_tokens) {
-        return;
-    }
     for (uint t = 0; t < 2; t++) {
         simdgroup_float8x8 diagonal;
         simdgroup_barrier(mem_flags::mem_threadgroup);
@@ -596,13 +580,13 @@ template <typename Stored>
     }
 }
 
-#define CACHE(name, type)                                                                          \
+#define CACHE(name, type, element)                                                                        \
     template [[host_name("store_cache_" name)]] [[kernel]] decltype(store_cache<type>)             \
         store_cache<type>;                                                                         \
     template [[host_name("attend_one_" name)]] [[kernel]] decltype(attend_one<type>)               \
         attend_one<type>;                                                                          \
-    template [[host_name("attend_batch_" name)]] [[kernel]] decltype(attend_batch<type>)           \
-        attend_batch<type>;
+    template [[host_name("attend_batch_" name)]] [[kernel]] decltype(attend_batch<element>)           \
+        attend_batch<element>;
 
-CACHE("half", half4)
-CACHE("float", float4)
+CACHE("half", half4, half)
+CACHE("float", float4, float)

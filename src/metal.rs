@@ -706,9 +706,9 @@ impl Backend for Metal {
             ];
             (one, scratch, Grid::Groups([kv_heads, 1, 1], simdgroups))
         } else {
-            // 32 keys or values. For each token, its scores for them, the highest
-            // score and the total weight.
-            let scratch = [32 * head_bytes, 64 * (32 + 2) * size_of::<f32>()];
+            // For each token, its scores for 32 positions, the highest score and the
+            // total weight.
+            let scratch = [64 * (32 + 2) * size_of::<f32>(), 16];
             let groups = [heads, tokens.div_ceil(64), 1];
             (batch, scratch, Grid::Groups(groups, 4))
         };
