@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>One token&#x27;s journey · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" class="served">Chat</a><a href="/inside" class="served">Inside</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Go deeper</h2>
+<a class="item" href="deep-1-journey.html" aria-current="page"><span class="number">1</span><span>One token's journey</span></a>
+<a class="item" href="deep-2-performance.html"><span class="number">2</span><span>The arithmetic of speed</span></a>
+<a class="item" href="deep-3-kernels.html"><span class="number">3</span><span>Reading the GPU kernels</span></a>
+<a class="item" href="deep-4-numbers.html"><span class="number">4</span><span>Numbers in few bits</span></a>
+<a class="item" href="deep-5-why.html"><span class="number">5</span><span>Why Ember is built this way</span></a>
+<a class="item" href="deep-6-field.html"><span class="number">6</span><span>The wider field</span></a>
+<a class="item" href="deep-7-test.html"><span class="number">7</span><span>Test yourself</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>One token's journey</h1>
+<p>This follows the prompt &quot;The capital of France is&quot; through every function that
+touches it, with the shapes for Qwen3-0.6B. Keep the source open next to it.</p>
+<h2>1. Text to ids</h2>
+<p><code>Tokenizer::encode</code> in <a href="src-tokenizer-rs.html"><code>src/tokenizer.rs</code></a> cuts out special tokens such as
+<code>&lt;|im_start|&gt;</code>, then <code>encode_plain</code> normalises the text and splits it into word-like
+pieces with <code>piece_len</code>. <code>merge</code> turns each piece into tokens: it starts from single
+bytes and keeps joining the pair that was learnt earliest in training.</p>
+<p>The result is five ids: <code>785 6722 315 9625 374</code>. The space belongs to the word after
+it, so &quot; capital&quot; is one token and &quot;capital&quot; would be another.</p>
+<h2>2. Ids to vectors</h2>
+<p><code>Model::hidden_states</code> in <a href="src-model-rs.html"><code>src/model.rs</code></a> looks up one row of the embedding matrix per
+id. The matrix has 151,936 rows of 1,024 numbers. We now have <code>x</code>, <strong>5 x 1024</strong>, one
+row per token. This is done on the CPU even with Metal, since it only copies five rows.</p>
+<p><code>rotation</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a> prepares a cosine and a sine for each position and each of
+64 frequencies: <strong>5 x 128</strong>.</p>
+<h2>3. Attention, in each of 28 layers</h2>
+<p><code>Layer::attend</code>, line by line:</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Shape after it</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rms_norm(x)</code></td>
+<td>5 x 1024</td>
+<td>keeps numbers in a steady range, so that 28 layers can be stacked</td>
+</tr>
+<tr>
+<td><code>linear(query, h)</code></td>
+<td>5 x 2048</td>
+<td>16 heads of 128: what each token looks for</td>
+</tr>
+<tr>
+<td><code>linear(key, h)</code></td>
+<td>5 x 1024</td>
+<td>8 heads of 128: what each token offers to be found by</td>
+</tr>
+<tr>
+<td><code>linear(value, h)</code></td>
+<td>5 x 1024</td>
+<td>8 heads of 128: what it hands over when found</td>
+</tr>
+<tr>
+<td><code>prepare_heads</code> on queries and keys</td>
+<td>same</td>
+<td>normalises each head, then rotates it by its position</td>
+</tr>
+<tr>
+<td><code>attention</code></td>
+<td>5 x 2048</td>
+<td>stores keys and values in the cache, scores, softmax, weighted sum</td>
+</tr>
+<tr>
+<td><code>linear(attention_output)</code></td>
+<td>5 x 1024</td>
+<td>mixes what the heads found</td>
+</tr>
+<tr>
+<td><code>add(x, ...)</code></td>
+<td>5 x 1024</td>
+<td>adds it to <code>x</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>For the last token, &quot; is&quot;, attention gives five weights per head that add up to 1. A
+head that finds &quot; France&quot; important copies much of that token's value into &quot; is&quot;.
+This is the only place in the model where tokens exchange information.</p>
+<h2>4. Feed-forward, in each of 28 layers</h2>
+<p><code>Layer::feed_forward</code> works on every token alone:</p>
+<div class="block"><pre tabindex="0"><code>gate = linear(gate, h)          5 x 3072
+up   = linear(up, h)            5 x 3072
+out  = linear(down, silu(gate) * up)     back to 5 x 1024
+</code></pre></div>
+<p><code>gate</code> decides how much of each of the 3,072 features in <code>up</code> gets through. These
+three matrices hold 60% of a layer's weights, and much of what a model knows is
+thought to sit here. That includes facts such as which city is a capital.</p>
+<h2>5. Vector to scores</h2>
+<p>Only the last row is needed: <code>last_row</code> keeps <strong>1 x 1024</strong>. <code>Model::logits</code> normalises
+it and multiplies by the output matrix, giving <strong>1 x 151,936</strong> scores. In this model
+the output matrix <em>is</em> the embedding matrix (&quot;tied&quot; embeddings), so a score says how
+much <code>x</code> looks like each token's own vector.</p>
+<p><code>argmax</code> takes the largest. For this prompt it is &quot; Paris&quot;, with a chance of only 12%.</p>
+<h2>6. And again</h2>
+<p>&quot; Paris&quot; goes in as a batch of one token at position 5. Every &quot;5&quot; above becomes &quot;1&quot;,
+except inside <code>attention</code>, where the query meets six keys, five of them from the
+cache. That is the whole difference between reading a prompt and writing a reply.</p>
+<h2>Count the weights</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Matrix</th>
+<th>Size</th>
+<th>Weights</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>query</td>
+<td>2048 x 1024</td>
+<td>2.1 M</td>
+</tr>
+<tr>
+<td>key, value</td>
+<td>1024 x 1024 each</td>
+<td>2.1 M</td>
+</tr>
+<tr>
+<td>attention output</td>
+<td>1024 x 2048</td>
+<td>2.1 M</td>
+</tr>
+<tr>
+<td>gate, up, down</td>
+<td>3072 x 1024 each</td>
+<td>9.4 M</td>
+</tr>
+<tr>
+<td><strong>one layer</strong></td>
+<td></td>
+<td><strong>15.7 M</strong></td>
+</tr>
+<tr>
+<td>28 layers</td>
+<td></td>
+<td>440.4 M</td>
+</tr>
+<tr>
+<td>embeddings</td>
+<td>151,936 x 1024</td>
+<td>155.6 M</td>
+</tr>
+<tr>
+<td><strong>whole model</strong></td>
+<td></td>
+<td><strong>596 M</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>Check it against the file: 596 M weights at 5 bits each is 372.5 MB, and
+<code>ls -l models/Qwen3-0.6B-4bit</code> shows 372.7 MB. The rest is normalisation weights and
+the header.</p>
+<p><strong>Try it.</strong> Add an <code>eprintln!</code> of the length of each result in <code>attend</code>, run a
+five-token prompt on the CPU with <code>--max-tokens 1</code>, and check every shape above. Then
+do the weight count for Qwen3-4B from its <code>config.json</code>.</p>
+
+<footer><button class="done" data-part="deep-1-journey.html">Mark as done</button></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

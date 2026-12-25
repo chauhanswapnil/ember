@@ -116,6 +116,10 @@ def colour(code, language, **options):
     return highlight(code, lexer, HtmlFormatter(nowrap=True, **options))
 
 
+def deep_title(stem):
+    return re.match(r"# (.+)", (ROOT / f"flight/deep/{stem}.md").read_text())[1]
+
+
 def render(text):
     markdown = MarkdownIt("commonmark").enable("table")
     markdown.add_render_rule(
@@ -139,6 +143,11 @@ def render(text):
                 return f'<a href="{slug(full)}"><code>{name}</code></a>'
         return match[0]
 
+    page = re.sub(
+        r"<code>flight/deep/([\w-]+)\.md</code>",
+        lambda m: f'<a href="deep-{m[1]}.html">{deep_title(m[1])}</a>',
+        page,
+    )
     parts = re.split(r"(<a .*?</a>|<pre.*?</pre>)", page, flags=re.S)
     page = "".join(
         part if i % 2 else re.sub(r"<code>([\w./-]+)</code>", link, part)
@@ -202,11 +211,13 @@ def main():
     sections = re.split(r"^## ", guide, flags=re.M)
     intro = sections[0].replace("# Ember on a plane", "").strip().rstrip("-")
     start = re.sub(r"^What you have\n", "", sections[1])
-    parts, answers = [], ""
+    parts, answers, plan = [], "", ""
     for section in sections[2:]:
         title, text = section.split("\n", 1)
         text = text.strip().removesuffix("---").strip()
-        if title == "Answers":
+        if title.startswith("A plan"):
+            plan = f"<h2>{title}</h2>{render(text)}"
+        elif title == "Answers":
             answers = text
         else:
             number, title = title.split(". ", 1)
@@ -219,10 +230,15 @@ def main():
             text = path.read_text()
             title = re.match(r"# (.+)", text)[1]
             docs.append(("", title.split(":")[0], slug(f"docs/{name}.md"), text))
+    deep = []
+    for path in sorted((ROOT / "flight/deep").glob("*.md")):
+        text = path.read_text()
+        deep.append((path.name[0], re.match(r"# (.+)", text)[1], f"deep-{path.stem}.html", text))
     pages = [
         ("Guide", [("", "Start here", "index.html")]
          + [(n, title, file) for n, title, file, _ in parts]
          + [("", "Answers", "answers.html")]),
+        ("Go deeper", [(n, title, file) for n, title, file, _ in deep]),
         ("Library", [("", "Papers and manuals", "reading.html"), ("", "Source code", "source.html")]),
         ("Project notes", [(n, title, file) for n, title, file, _ in docs]),
     ]
@@ -240,7 +256,7 @@ def main():
         "index.html",
         "Start here",
         f"<h1>Learn inference by taking an engine apart</h1>{render(intro)}"
-        f'<div class="cards">{cards}</div><h2>What you have</h2>{render(start)}',
+        f'<div class="cards">{cards}</div>{plan}<h2>What you have</h2>{render(start)}',
     )
     figures = {"2": (LAYER, "Then read <code>"), "3": (cache_figure(), "<p><strong>Read")}
     for i, (number, title, file, text) in enumerate(parts):
@@ -266,6 +282,9 @@ def main():
     write("answers.html", "Answers", f"<h1>Answers</h1>{render(answers)}")
     for _, title, file, text in docs:
         write(file, title, render(text))
+    for _, title, file, text in deep:
+        done = f'<footer><button class="done" data-part="{file}">Mark as done</button></footer>'
+        write(file, title, render(text), after=done)
 
     rows = "".join(
         f'<li><a href="../../reference/reading/{file}.pdf">{title}</a> '

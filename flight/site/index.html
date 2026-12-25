@@ -19,6 +19,14 @@
 <a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
 <a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
 <a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Go deeper</h2>
+<a class="item" href="deep-1-journey.html"><span class="number">1</span><span>One token's journey</span></a>
+<a class="item" href="deep-2-performance.html"><span class="number">2</span><span>The arithmetic of speed</span></a>
+<a class="item" href="deep-3-kernels.html"><span class="number">3</span><span>Reading the GPU kernels</span></a>
+<a class="item" href="deep-4-numbers.html"><span class="number">4</span><span>Numbers in few bits</span></a>
+<a class="item" href="deep-5-why.html"><span class="number">5</span><span>Why Ember is built this way</span></a>
+<a class="item" href="deep-6-field.html"><span class="number">6</span><span>The wider field</span></a>
+<a class="item" href="deep-7-test.html"><span class="number">7</span><span>Test yourself</span></a>
 <h2>Library</h2>
 <a class="item" href="reading.html"><span>Papers and manuals</span></a>
 <a class="item" href="source.html"><span>Source code</span></a>
@@ -44,7 +52,50 @@ cargo<span class="w"> </span>build<span class="w"> </span>--release<span class="
 <div class="block"><pre tabindex="0"><code>git<span class="w"> </span>switch<span class="w"> </span>-c<span class="w"> </span>try-something
 git<span class="w"> </span>checkout<span class="w"> </span>--<span class="w"> </span>src<span class="w">   </span><span class="c1"># throws away your changes to src/</span>
 </code></pre></div>
-<div class="cards"><a href="part-1.html" data-part="part-1.html"><b>1</b><span>What a language model does</span></a><a href="part-2.html" data-part="part-2.html"><b>2</b><span>Inside the model</span></a><a href="part-3.html" data-part="part-3.html"><b>3</b><span>The KV cache, and why prompts are fast and replies slow</span></a><a href="part-4.html" data-part="part-4.html"><b>4</b><span>Fewer bits</span></a><a href="part-5.html" data-part="part-5.html"><b>5</b><span>The GPU</span></a><a href="part-6.html" data-part="part-6.html"><b>6</b><span>Build a real speed-up: prompt lookup</span></a><a href="part-7.html" data-part="part-7.html"><b>7</b><span>Open problems</span></a></div><h2>What you have</h2><p>The easiest way in is a page in your browser. <strong>Chat</strong> has every model, and <strong>Learn</strong>
+<div class="cards"><a href="part-1.html" data-part="part-1.html"><b>1</b><span>What a language model does</span></a><a href="part-2.html" data-part="part-2.html"><b>2</b><span>Inside the model</span></a><a href="part-3.html" data-part="part-3.html"><b>3</b><span>The KV cache, and why prompts are fast and replies slow</span></a><a href="part-4.html" data-part="part-4.html"><b>4</b><span>Fewer bits</span></a><a href="part-5.html" data-part="part-5.html"><b>5</b><span>The GPU</span></a><a href="part-6.html" data-part="part-6.html"><b>6</b><span>Build a real speed-up: prompt lookup</span></a><a href="part-7.html" data-part="part-7.html"><b>7</b><span>Open problems</span></a></div><h2>A plan for 16 hours</h2><p>Take breaks between blocks, and skip what bores you.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Hours</th>
+<th>Do</th>
+<th>Read next to it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 to 3</td>
+<td>Parts 1 and 2: tokens, attention, and breaking the model</td>
+<td><a href="deep-1-journey.html">One token's journey</a></td>
+</tr>
+<tr>
+<td>4 to 5</td>
+<td>Part 3: the cache</td>
+<td><a href="deep-2-performance.html">The arithmetic of speed</a>, with the sums done by hand</td>
+</tr>
+<tr>
+<td>6 to 7</td>
+<td>Part 4: quantisation</td>
+<td><a href="deep-4-numbers.html">Numbers in few bits</a></td>
+</tr>
+<tr>
+<td>8 to 10</td>
+<td>Part 5: the GPU</td>
+<td><a href="deep-3-kernels.html">Reading the GPU kernels</a>, then <a href="src-kernels-metal.html"><code>src/kernels.metal</code></a> itself</td>
+</tr>
+<tr>
+<td>11 to 13</td>
+<td>Part 6: build prompt lookup</td>
+<td>the first sections of the speculative decoding paper</td>
+</tr>
+<tr>
+<td>14 to 16</td>
+<td>Why Ember is what it is, and what you would do next</td>
+<td><a href="deep-5-why.html">Why Ember is built this way</a>, <a href="docs-session-md.html"><code>docs/session.md</code></a>, <a href="deep-6-field.html">The wider field</a></td>
+</tr>
+</tbody>
+</table></div>
+<p><a href="deep-7-test.html">Test yourself</a> has 25 questions. Try some of them after each block.</p>
+<h2>What you have</h2><p>The easiest way in is a page in your browser. <strong>Chat</strong> has every model, and <strong>Learn</strong>
 has this guide with the source code and the papers:</p>
 <div class="block"><pre tabindex="0"><code>flight/start.sh<span class="w">       </span><span class="c1"># opens http://127.0.0.1:8090; Ctrl-C stops it</span>
 </code></pre></div>

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>The arithmetic of speed · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" class="served">Chat</a><a href="/inside" class="served">Inside</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Go deeper</h2>
+<a class="item" href="deep-1-journey.html"><span class="number">1</span><span>One token's journey</span></a>
+<a class="item" href="deep-2-performance.html" aria-current="page"><span class="number">2</span><span>The arithmetic of speed</span></a>
+<a class="item" href="deep-3-kernels.html"><span class="number">3</span><span>Reading the GPU kernels</span></a>
+<a class="item" href="deep-4-numbers.html"><span class="number">4</span><span>Numbers in few bits</span></a>
+<a class="item" href="deep-5-why.html"><span class="number">5</span><span>Why Ember is built this way</span></a>
+<a class="item" href="deep-6-field.html"><span class="number">6</span><span>The wider field</span></a>
+<a class="item" href="deep-7-test.html"><span class="number">7</span><span>Test yourself</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>The arithmetic of speed</h1>
+<p>You can predict most of an engine's speed on paper. Doing that before you measure is
+the skill that separates tuning from guessing. All figures are for Qwen3-0.6B in 4
+bits on this MacBook.</p>
+<h2>Two budgets</h2>
+<p>Every kernel spends two things: <strong>arithmetic</strong> (multiply-adds, counted as two
+operations each) and <strong>memory traffic</strong> (bytes read). It takes at least as long as the
+slower of the two. This is the <em>roofline model</em>:</p>
+<div class="block"><pre tabindex="0"><code>time &gt;= max( operations / peak operations per second,
+             bytes / memory bandwidth )
+</code></pre></div>
+<p>The M4's memory delivers up to 120 GB/s. Apple does not publish the GPU's peak
+arithmetic; estimates for the 10-core version are around 4 trillion operations per
+second in 32-bit floats.</p>
+<p>The number that decides which budget runs out is <strong>operations per byte</strong>. With those
+two figures the balance is at about 33. Below it, memory is the limit.</p>
+<h2>Matrices</h2>
+<p>A token uses each weight once: one multiply-add, so 2 operations, for 5 bits.</p>
+<ul>
+<li><strong>Writing</strong>, one token at a time: 2 operations per 0.625 bytes is about 3 operations
+per byte. That is far below 33, so <em>memory-bound</em>.</li>
+<li><strong>Reading a prompt</strong> in batches of 512: the weights are read once for many tokens,
+so there are hundreds of times more operations per byte. <em>Compute-bound</em>.</li>
+</ul>
+<p>That is why batching prompts helps, why 4-bit weights speed up writing on a GPU, and
+why they do little for reading prompts.</p>
+<h2>Attention</h2>
+<p>For one token with <code>n</code> earlier ones, each layer and head does <code>n</code> dot products of
+length 128 and then adds up <code>n</code> values of length 128:</p>
+<div class="block"><pre tabindex="0"><code>28 layers x 16 heads x 128 x n x 2 = 114,688 x n multiply-adds
+</code></pre></div>
+<p>The matrices of the layers cost 440 M multiply-adds per token, whatever the context.
+They are equal at <strong>n = 3,840</strong>. Beyond that, attention is the larger part of the
+work. This is what &quot;attention is quadratic&quot; means in practice: each token's cost grows
+with the context, so the sum over a prompt grows with its square.</p>
+<p>The cache holds 8 x 128 keys and as many values per layer, in 16 bits: 114,688 bytes,
+or 112 KiB, per token.</p>
+<h2>Predict the writing speed</h2>
+<p>Bytes read per new token: 373 MB of weights plus 0.115 MB for each cached token.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Context</th>
+<th>Bytes per token</th>
+<th>Limit at 120 GB/s</th>
+<th>Measured</th>
+<th>Share of the limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>512</td>
+<td>432 MB</td>
+<td>278 tokens/s</td>
+<td>146</td>
+<td>53%</td>
+</tr>
+<tr>
+<td>3,968</td>
+<td>828 MB</td>
+<td>145 tokens/s</td>
+<td>94</td>
+<td>65%</td>
+</tr>
+</tbody>
+</table></div>
+<p><a href="docs-metal-md.html"><code>docs/metal.md</code></a> has the measurements. The share is higher with more context, because
+fixed costs (starting kernels, waiting for the GPU, choosing the token on the CPU)
+matter less when each token takes longer. MLX reaches 178 at 512, so there is room.</p>
+<p>At 34,000 tokens of context the cache alone is 3.9 GB for <em>every</em> token written. Now
+look at the last rows of the table in <a href="docs-session-md.html"><code>docs/session.md</code></a>: 13 tokens/s. No matrix
+kernel can fix that. Only a smaller cache, or reading less of it, can.</p>
+<h2>Predict the prompt speed</h2>
+<p>512 tokens at 2,413 per second. The layers take 440 M multiply-adds per token, and
+attention over 256 earlier tokens on average adds 29 M:</p>
+<div class="block"><pre tabindex="0"><code>2,413 x 469 M x 2 = 2.3 trillion operations per second
+</code></pre></div>
+<p>That is a bit over half of the estimated peak, which is respectable. MLX gets to about 2.8.</p>
+<h2>Amdahl's law</h2>
+<p>If a kernel takes share <code>s</code> of the time and you make it <code>k</code> times faster, the whole
+gets faster by</p>
+<div class="block"><pre tabindex="0"><code>1 / (1 - s + s / k)
+</code></pre></div>
+<p>Attention took 77% of the time on prompts in the long session. Twice as fast:
+1 / (0.23 + 0.385) = 1.63 times faster overall. Infinitely fast: 4.3 times. For
+matrix multiplication, at 21%, even infinitely fast gives only 1.27. That is why the
+work went into attention.</p>
+<h2>Latency, throughput and what people feel</h2>
+<ul>
+<li><strong>Time to first token</strong> is reading the prompt. It hurts agents, whose prompts are
+long. Reusing the cache is by far the biggest win: 88.6% of prompt tokens in the
+recorded session never had to be read again.</li>
+<li><strong>Tokens per second</strong> is writing. People read at about 5 to 10 tokens per second.</li>
+<li><strong>Peak memory</strong> decides whether it runs at all. A machine that starts to swap is
+slower by orders of magnitude, not by percent.</li>
+</ul>
+<p><strong>Try it.</strong> Predict both speeds for Qwen3-4B before you run <code>bench</code>. You need its
+<code>config.json</code>: 36 layers, 8 key-value heads and 128 numbers per head give 144 KiB of
+cache per token. Its file size gives the weights. Then measure and explain the gap.</p>
+
+<footer><button class="done" data-part="deep-2-performance.html">Mark as done</button></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

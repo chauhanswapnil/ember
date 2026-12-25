@@ -9,6 +9,10 @@
 .learn li { margin: 5px 0; }
 .learn hr { display: none; }
 .learn code { overflow-wrap: anywhere; }
+details { margin: 0; padding: 12px 0; border-bottom: 1px solid var(--line); }
+summary { cursor: pointer; }
+summary p { display: inline; }
+details > p { color: var(--soft); }
 .wide { overflow-x: auto; margin: 18px 0; }
 table { border-collapse: collapse; width: 100%; font: 14.5px/1.5 var(--ui); }
 th { text-align: left; font-weight: 600; color: var(--soft); }

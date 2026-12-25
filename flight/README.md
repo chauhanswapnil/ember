@@ -57,6 +57,23 @@ you have no power socket.
 
 ---
 
+## A plan for 16 hours
+
+Take breaks between blocks, and skip what bores you.
+
+| Hours | Do | Read next to it |
+| --- | --- | --- |
+| 1 to 3 | Parts 1 and 2: tokens, attention, and breaking the model | `flight/deep/1-journey.md` |
+| 4 to 5 | Part 3: the cache | `flight/deep/2-performance.md`, with the sums done by hand |
+| 6 to 7 | Part 4: quantisation | `flight/deep/4-numbers.md` |
+| 8 to 10 | Part 5: the GPU | `flight/deep/3-kernels.md`, then `src/kernels.metal` itself |
+| 11 to 13 | Part 6: build prompt lookup | the first sections of the speculative decoding paper |
+| 14 to 16 | Why Ember is what it is, and what you would do next | `flight/deep/5-why.md`, `docs/session.md`, `flight/deep/6-field.md` |
+
+`flight/deep/7-test.md` has 25 questions. Try some of them after each block.
+
+---
+
 ## 1. What a language model does
 
 A model is a function: token ids go in, and one score (a *logit*) per vocabulary
@@ -152,7 +169,7 @@ CPU, then undo it with `git checkout -- src`. Predict the result first.
 cargo run --release --offline -- generate --model models/Qwen3-0.6B-4bit --max-tokens 25 --prompt "The capital of France is"
 ```
 
-What I saw is under "Answers". Then run
+What you should see is under "Answers". Then run
 `cargo test --release --offline --test tiny` with one of them still in place, to
 see how the tests catch it.
 

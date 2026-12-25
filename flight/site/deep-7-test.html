@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Test yourself · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" class="served">Chat</a><a href="/inside" class="served">Inside</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Go deeper</h2>
+<a class="item" href="deep-1-journey.html"><span class="number">1</span><span>One token's journey</span></a>
+<a class="item" href="deep-2-performance.html"><span class="number">2</span><span>The arithmetic of speed</span></a>
+<a class="item" href="deep-3-kernels.html"><span class="number">3</span><span>Reading the GPU kernels</span></a>
+<a class="item" href="deep-4-numbers.html"><span class="number">4</span><span>Numbers in few bits</span></a>
+<a class="item" href="deep-5-why.html"><span class="number">5</span><span>Why Ember is built this way</span></a>
+<a class="item" href="deep-6-field.html"><span class="number">6</span><span>The wider field</span></a>
+<a class="item" href="deep-7-test.html" aria-current="page"><span class="number">7</span><span>Test yourself</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>Test yourself</h1>
+<p>Answer out loud or on paper before you open one. If you can explain the answer to
+someone else, you have it. If not, the page to read again is usually clear from the
+question.</p>
+<h2>Basics</h2>
+<details>
+<summary>
+<p><strong>1.</strong> What does a model return for a prompt of 10 tokens?</p>
+</summary>
+<p>One row of logits per position, so 10 rows of 151,936 scores for Qwen3. To write the next token only the last row is needed, and <code>Logits::Last</code> skips the output matrix for the rest.</p>
+</details>
+<details>
+<summary>
+<p><strong>2.</strong> Why is the reply produced one token at a time?</p>
+</summary>
+<p>Each token depends on the one before it, which is not known until it has been chosen. Speculative decoding guesses several and checks them together.</p>
+</details>
+<details>
+<summary>
+<p><strong>3.</strong> Where in the model can one token influence another?</p>
+</summary>
+<p>Only in attention. Normalisation and the feed-forward block treat each token alone.</p>
+</details>
+<details>
+<summary>
+<p><strong>4.</strong> What is <code>x = x + ...</code> good for?</p>
+</summary>
+<p>Each block adds a correction and information can pass by unchanged. It makes deep models trainable, and it is why <code>lens</code> can read a guess at every layer.</p>
+</details>
+<details>
+<summary>
+<p><strong>5.</strong> What happens with temperature close to 0? And very high?</p>
+</summary>
+<p>Close to 0 it becomes greedy. Very high, all allowed tokens become equally likely.</p>
+</details>
+<h2>Attention and the cache</h2>
+<details>
+<summary>
+<p><strong>6.</strong> Why are keys and values cached but not queries?</p>
+</summary>
+<p>A query is only used by its own token, in the step in which that token is processed. Keys and values are read by every later token.</p>
+</details>
+<details>
+<summary>
+<p><strong>7.</strong> Could the cache be kept if the model looked ahead?</p>
+</summary>
+<p>No. An earlier token's keys and values in later layers would then change with each new token.</p>
+</details>
+<details>
+<summary>
+<p><strong>8.</strong> How much 16-bit cache does Qwen3-0.6B need for 10,000 tokens?</p>
+</summary>
+<p>10,000 x 112 KiB, about 1.15 GB. That is three times its 4-bit weights.</p>
+</details>
+<details>
+<summary>
+<p><strong>9.</strong> Why divide scores by the square root of 128?</p>
+</summary>
+<p>A dot product of 128 terms has a spread that grows with the square root of 128. Without the division, softmax would pick nearly one token only.</p>
+</details>
+<details>
+<summary>
+<p><strong>10.</strong> What does <code>cache.truncate(n)</code> do to the stored numbers?</p>
+</summary>
+<p>Nothing. It only sets the length. Later tokens overwrite them. That is what makes undoing wrong guesses in part 6 free.</p>
+</details>
+<details>
+<summary>
+<p><strong>11.</strong> Why did four turns of the agent session read thousands of old tokens again?</p>
+</summary>
+<p>The chat template drops the assistant's earlier thoughts when the user writes. The text then differs from what is cached, and everything after the first difference is unusable, because later keys and values depend on it.</p>
+</details>
+<h2>Speed</h2>
+<details>
+<summary>
+<p><strong>12.</strong> Would twice as much compute at the same bandwidth help writing or reading?</p>
+</summary>
+<p>Reading the prompt, which is compute-bound. Writing would hardly change.</p>
+</details>
+<details>
+<summary>
+<p><strong>13.</strong> At what context does attention do as much arithmetic as the layers' matrices, in Qwen3-0.6B?</p>
+</summary>
+<p>About 3,840 tokens: 440 M divided by 114,688 multiply-adds.</p>
+</details>
+<details>
+<summary>
+<p><strong>14.</strong> Attention takes 60% of the time and becomes 3 times faster. How much faster is the whole?</p>
+</summary>
+<p>1 / (0.4 + 0.2) = 1.67 times.</p>
+</details>
+<details>
+<summary>
+<p><strong>15.</strong> 4-bit weights make writing faster on the GPU but slower on the CPU. Why?</p>
+</summary>
+<p>On the GPU, memory is the limit and unpacking is cheap. Ember's CPU code expands each row to f32 first, and for one token that costs more than the smaller read saves.</p>
+</details>
+<details>
+<summary>
+<p><strong>16.</strong> Why does <code>profile</code> report more total time than <code>session</code> needs?</p>
+</summary>
+<p>It waits for each kernel before it starts the next, so CPU and GPU no longer overlap, and every wait costs something.</p>
+</details>
+<h2>Numbers and tests</h2>
+<details>
+<summary>
+<p><strong>17.</strong> Why can cache on and off be compared with <code>==</code> on the CPU but not on Metal?</p>
+</summary>
+<p>CPU kernels add in one fixed order for every batch size. The GPU uses different kernels for one token and for many, which add in different orders.</p>
+</details>
+<details>
+<summary>
+<p><strong>18.</strong> Why must the tolerance be chosen before the comparison?</p>
+</summary>
+<p>Otherwise it can be stretched until the result passes, and then it proves nothing.</p>
+</details>
+<details>
+<summary>
+<p><strong>19.</strong> What does a near-tie in greedy output mean?</p>
+</summary>
+<p>The best two logits are closer than the tolerance. Then either choice is acceptable, and the texts may differ afterwards without a bug.</p>
+</details>
+<details>
+<summary>
+<p><strong>20.</strong> Which is better for a value of 100,000: f16 or bf16?</p>
+</summary>
+<p>bf16. f16 ends at 65,504. For values near 1, f16 is the more precise one.</p>
+</details>
+<details>
+<summary>
+<p><strong>21.</strong> How many bits per weight does Ember's 4-bit format take?</p>
+</summary>
+<p>Five: 4 for the code, and 32 bits of scale and bias shared by 32 weights.</p>
+</details>
+<h2>Design</h2>
+<details>
+<summary>
+<p><strong>22.</strong> Why map the file instead of reading it into memory?</p>
+</summary>
+<p>No copy, a quick start, and the system can drop the pages when memory is short without writing them to swap.</p>
+</details>
+<details>
+<summary>
+<p><strong>23.</strong> Why is <code>attention</code> one big operation in <code>Backend</code>?</p>
+</summary>
+<p>So that a backend can do scores, softmax and sums in one pass and never store the scores.</p>
+</details>
+<details>
+<summary>
+<p><strong>24.</strong> When would you add a dependency to Ember?</p>
+</summary>
+<p>When it clearly earns its place: see the table in <a href="docs-decisions-md.html"><code>docs/decisions.md</code></a>. A thread pool does, because a correct one needs much unsafe code. A regular-expression engine for one fixed pattern does not.</p>
+</details>
+<details>
+<summary>
+<p><strong>25.</strong> You have one day. Which change to Ember would help a user on an 8 GB machine the most?</p>
+</summary>
+<p>No single right answer. A strong one: grow the cache as it fills. It is easy, changes no output, and turns 4 GB on the first turn into 0.1 GB.</p>
+</details>
+
+<footer><button class="done" data-part="deep-7-test.html">Mark as done</button></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>

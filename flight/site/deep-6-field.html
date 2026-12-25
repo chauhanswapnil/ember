@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>The wider field · Ember</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../learn.css">
+<div class="shell">
+<nav class="side" aria-label="Pages">
+<a class="brand" href="index.html"><svg viewBox="0 0 20 24" aria-hidden="true"><path fill="var(--accent)" d="M11 0c1 5 8 7.500 8 14.500A9 9.300 0 0 1 10 24 9 9.300 0 0 1 1 14.500C1 11 3 9 4.500 7c.3 2 1 3 2.200 3.600C6.500 6 8 2.500 11 0Z"/><path fill="var(--page)" d="M10.200 12c.5 2.500 3.300 3.300 3.300 6.300A3.500 3.500 0 0 1 10 22a3.500 3.500 0 0 1-3.500-3.700c0-2.600 2.700-3.600 3.700-6.300Z"/></svg>Ember</a>
+<div class="tabs"><a href="/" class="served">Chat</a><a href="/inside" class="served">Inside</a><a href="index.html" aria-current="true">Learn</a></div>
+<h2>Guide</h2>
+<a class="item" href="index.html"><span>Start here</span></a>
+<a class="item" href="part-1.html"><span class="number">1</span><span>What a language model does</span></a>
+<a class="item" href="part-2.html"><span class="number">2</span><span>Inside the model</span></a>
+<a class="item" href="part-3.html"><span class="number">3</span><span>The KV cache, and why prompts are fast and replies slow</span></a>
+<a class="item" href="part-4.html"><span class="number">4</span><span>Fewer bits</span></a>
+<a class="item" href="part-5.html"><span class="number">5</span><span>The GPU</span></a>
+<a class="item" href="part-6.html"><span class="number">6</span><span>Build a real speed-up: prompt lookup</span></a>
+<a class="item" href="part-7.html"><span class="number">7</span><span>Open problems</span></a>
+<a class="item" href="answers.html"><span>Answers</span></a>
+<h2>Go deeper</h2>
+<a class="item" href="deep-1-journey.html"><span class="number">1</span><span>One token's journey</span></a>
+<a class="item" href="deep-2-performance.html"><span class="number">2</span><span>The arithmetic of speed</span></a>
+<a class="item" href="deep-3-kernels.html"><span class="number">3</span><span>Reading the GPU kernels</span></a>
+<a class="item" href="deep-4-numbers.html"><span class="number">4</span><span>Numbers in few bits</span></a>
+<a class="item" href="deep-5-why.html"><span class="number">5</span><span>Why Ember is built this way</span></a>
+<a class="item" href="deep-6-field.html" aria-current="page"><span class="number">6</span><span>The wider field</span></a>
+<a class="item" href="deep-7-test.html"><span class="number">7</span><span>Test yourself</span></a>
+<h2>Library</h2>
+<a class="item" href="reading.html"><span>Papers and manuals</span></a>
+<a class="item" href="source.html"><span>Source code</span></a>
+<h2>Project notes</h2>
+<a class="item" href="docs-plan-md.html"><span>Plan</span></a>
+<a class="item" href="docs-correctness-md.html"><span>Correctness</span></a>
+<a class="item" href="docs-decisions-md.html"><span>Decisions</span></a>
+<a class="item" href="docs-quantisation-md.html"><span>4-bit weights</span></a>
+<a class="item" href="docs-metal-md.html"><span>Metal</span></a>
+<a class="item" href="docs-session-md.html"><span>A long agent session</span></a>
+<a class="item" href="docs-baseline-md.html"><span>Baseline</span></a>
+</nav>
+<main class="learn "><article>
+<h1>The wider field</h1>
+<p>What other engines do that Ember does not, so that you can place what you read. This
+page is background knowledge and not measured in this project.</p>
+<h2>Three kinds of engine</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th></th>
+<th>Built for</th>
+<th>Main idea</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>llama.cpp</td>
+<td>any machine, one user</td>
+<td>many hand-written backends and its own file format, GGUF</td>
+</tr>
+<tr>
+<td>MLX</td>
+<td>Apple Silicon</td>
+<td>a general array library with lazy evaluation; mlx-lm adds the models</td>
+</tr>
+<tr>
+<td>vLLM, SGLang, TensorRT-LLM</td>
+<td>servers, many users</td>
+<td>keep large GPUs full with requests from many people</td>
+</tr>
+</tbody>
+</table></div>
+<p>Ember is closest to the first, with a much smaller scope.</p>
+<h2>Serving many people</h2>
+<ul>
+<li><strong>Continuous batching.</strong> Writing is memory-bound, so a second user's token in the same
+pass is nearly free. New requests join the running batch at every step and
+finished ones leave.</li>
+<li><strong>Paged cache.</strong> The cache is split into blocks, like the memory of an operating
+system, so that no space is reserved for text that never comes. vLLM made this
+known as <em>PagedAttention</em>. Ember's &quot;grow the cache as it fills&quot; is the one-user
+version of this problem.</li>
+<li><strong>Prefix sharing.</strong> Requests with the same beginning, such as a system prompt, share
+its blocks.</li>
+<li><strong>Splitting prompt and writing</strong> over different machines, because one needs compute
+and the other bandwidth.</li>
+</ul>
+<h2>Making the cache smaller</h2>
+<ul>
+<li><strong>Fewer key-value heads:</strong> multi-query (1) and grouped-query attention (Qwen3: 8 for
+16 query heads). Decided when the model is trained.</li>
+<li><strong>Latent attention</strong> (DeepSeek): stores a compressed form of keys and values.</li>
+<li><strong>Fewer bits:</strong> 8 or 4 bits per value.</li>
+<li><strong>Sliding windows:</strong> some layers only see the last few thousand tokens.</li>
+<li><strong>Linear attention and state-space models:</strong> a state of fixed size replaces the
+cache, in some or most layers. Exact recall of old text is what suffers.</li>
+</ul>
+<h2>Doing less work per token</h2>
+<ul>
+<li><strong>Speculative decoding.</strong> A cheap guesser proposes several tokens and the large model
+checks them in one pass. The guesser can be a small model, extra heads on the model,
+or a lookup in the text, as in part 6. With greedy decoding the output is the same.
+With sampling, a careful accept-or-reject rule keeps the <em>distribution</em> the same:
+that is the core of the speculative decoding paper in your library.</li>
+<li><strong>Mixture of experts.</strong> The feed-forward block is split into many experts, and each
+token uses a few. It needs the memory of a large model with the bandwidth of a small
+one, which suits machines with much slow memory.</li>
+</ul>
+<h2>FlashAttention</h2>
+<p>The best known trick for attention, first published for training. It never writes the full table of
+scores to slow memory, but works in tiles that fit in fast memory. Ember's
+<code>attend_batch</code> follows the same idea: 32 positions at a time, with a running softmax.</p>
+<h2>Choosing the next token</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>greedy</td>
+<td>always the likeliest. Repeatable, and prone to loops</td>
+</tr>
+<tr>
+<td>temperature</td>
+<td>divides scores before softmax. Below 1 is safer, above 1 is wilder</td>
+</tr>
+<tr>
+<td>top-k</td>
+<td>only the k likeliest</td>
+</tr>
+<tr>
+<td>top-p</td>
+<td>the likeliest that together reach a share p</td>
+</tr>
+<tr>
+<td>min-p</td>
+<td>those with at least a share of the best one's probability</td>
+</tr>
+<tr>
+<td>repetition penalty</td>
+<td>lowers the score of tokens already used. Can hurt code</td>
+</tr>
+<tr>
+<td>constrained decoding</td>
+<td>removes tokens that would break a grammar, such as JSON</td>
+</tr>
+</tbody>
+</table></div>
+<h2>Words you will meet</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Word</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>prefill, decode</td>
+<td>reading the prompt, writing the reply</td>
+</tr>
+<tr>
+<td>TTFT, ITL</td>
+<td>time to first token, time between tokens</td>
+</tr>
+<tr>
+<td>logits</td>
+<td>scores before softmax</td>
+</tr>
+<tr>
+<td>hidden state, residual stream</td>
+<td>the vector <code>x</code> that runs through all layers</td>
+</tr>
+<tr>
+<td>GEMM, GEMV</td>
+<td>matrix times matrix, matrix times vector: <code>linear_batch</code>, <code>linear_one</code></td>
+</tr>
+<tr>
+<td>KV, prefix or prompt caching</td>
+<td>keeping keys and values for reuse</td>
+</tr>
+<tr>
+<td>context length</td>
+<td>how many tokens the cache has room for</td>
+</tr>
+<tr>
+<td>perplexity</td>
+<td>how surprised a model is by a text</td>
+</tr>
+<tr>
+<td>LoRA</td>
+<td>a small trained change to a model, kept apart from its weights</td>
+</tr>
+<tr>
+<td>distillation</td>
+<td>training a small model on a large one's output</td>
+</tr>
+</tbody>
+</table></div>
+
+<footer><button class="done" data-part="deep-6-field.html">Mark as done</button></footer>
+</article></main>
+</div>
+<script src="../learn.js"></script>
+</html>
