@@ -149,7 +149,9 @@ template <typename Weights>
 
 // Many tokens. A threadgroup of four SIMD-groups computes 64 outputs for 32
 // tokens, and each SIMD-group a quarter of that. The weights are expanded into
-// threadgroup memory, 32 columns at a time, and used by all four.
+// threadgroup memory, 32 columns at a time, and used by all four. They go there as
+// transposed 8x8 blocks, one after the other: first the 8 blocks of the first 8
+// columns, then those of the next.
 template <typename Weights>
 [[kernel]] void linear_batch(constant MatrixSize &size [[buffer(0)]],
                              device const uchar *weights [[buffer(1)]],
@@ -158,6 +160,7 @@ template <typename Weights>
                              device const float *x [[buffer(4)]],
                              device float *out [[buffer(5)]],
                              threadgroup float *expanded [[threadgroup(0)]],
+                             threadgroup float *inputs [[threadgroup(1)]],
                              uint2 threadgroup_index [[threadgroup_position_in_grid]],
                              uint thread_index [[thread_index_in_threadgroup]],
                              uint simdgroup [[simdgroup_index_in_threadgroup]],
@@ -183,28 +186,39 @@ template <typename Weights>
         if (group_row + my_row < size.rows) {
             matrix.read(group_row + my_row, col / 16 + thread_index % 2, values);
         }
-        threadgroup float4 *to = (threadgroup float4 *)expanded + thread_index * 4;
-        for (uint i = 0; i < 4; i++) {
-            to[i] = values[i];
+        uint first_block = thread_index % 2 * 16 + my_row / 8;
+        for (uint i = 0; i < 16; i++) {
+            expanded[(first_block + i / 8 * 8) * 64 + i % 8 * 8 + my_row % 8] = values[i / 4][i % 4];
         }
+        // The same for x, without transposing: 4 blocks for each 8 columns.
+        uint my_token = thread_index / 4, my_col = thread_index % 4 * 8;
+        uint token = threadgroup_index.y * 32 + my_token;
+        threadgroup float4 *to =
+            (threadgroup float4 *)inputs + ((my_col / 2 + my_token / 8) * 8 + my_token % 8) * 2;
+        device const float4 *from =
+            (device const float4 *)(x + token * size.cols + col + my_col);
+        to[0] = token < size.tokens ? from[0] : float4(0);
+        to[1] = token < size.tokens ? from[1] : float4(0);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         if (!has_tokens) {
             continue;
         }
         for (uint c = 0; c < COLS; c += 8) {
-            simdgroup_float8x8 w[4], inputs[2];
+            // The two barriers order nothing in memory. They are here because the
+            // kernel takes 5% less time with them on an M4.
+            simdgroup_barrier(mem_flags::mem_none);
+            simdgroup_float8x8 w[4], in[2];
             for (uint r = 0; r < 4; r++) {
-                simdgroup_load(w[r], expanded + (first_row + r * 8) * COLS + c, COLS, ulong2(0, 0),
-                               true);
+                simdgroup_load(w[r], expanded + (c + first_row / 8 + r) * 64);
             }
             for (uint t = 0; t < 2; t++) {
-                simdgroup_load(inputs[t], x + (first_token + t * 8) * size.cols + col + c,
-                               size.cols);
+                simdgroup_load(in[t], inputs + (c / 2 + simdgroup / 2 * 2 + t) * 64);
             }
+            simdgroup_barrier(mem_flags::mem_none);
             for (uint t = 0; t < 2; t++) {
                 for (uint r = 0; r < 4; r++) {
-                    simdgroup_multiply_accumulate(sums[t][r], inputs[t], w[r], sums[t][r]);
+                    simdgroup_multiply_accumulate(sums[t][r], in[t], w[r], sums[t][r]);
                 }
             }
         }

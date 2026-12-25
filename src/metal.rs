@@ -586,8 +586,9 @@ impl Backend for Metal {
             tokens => {
                 let groups = [weights.rows.div_ceil(64), tokens.div_ceil(32), 1];
                 let expanded = 64 * 32 * size_of::<f32>();
+                let inputs = 32 * 32 * size_of::<f32>();
                 let grid = Grid::Groups(groups, 4);
-                (weights.kernels.batch, &[expanded][..], grid)
+                (weights.kernels.batch, &[expanded, inputs][..], grid)
             }
         };
         self.record(Dispatch {
