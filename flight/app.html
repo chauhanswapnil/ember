@@ -59,6 +59,11 @@
   .row:hover .delete, .delete:focus-visible { opacity: 1; }
   .hint { margin: auto 8px 0; padding-top: 18px; color: var(--soft); font-size: 13px; }
   @media (max-width: 820px) { .talk { height: 100vh; } .ideas { grid-template-columns: 1fr; } }
+  .table { overflow-x: auto; margin: 12px 0; }
+  .table table { border-collapse: collapse; }
+  .table th, .table td { text-align: left; padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); }
+  math { font-size: 1.1em; }
+  math[display="block"] { margin: 12px 0; overflow-x: auto; }
 </style>
 <div class="shell">
   <nav class="side" aria-label="Chats">
@@ -94,7 +99,7 @@ const IDEAS = [
   "Explain what a KV cache stores, and what it costs in memory.",
   "Why is generating text limited by memory bandwidth?",
   "Write a Rust function that computes softmax in a stable way.",
-  "Quiz me on how attention works, one question at a time.",
+  "Quiz me on how attention works in a transformer, one question at a time.",
 ];
 // Each chat is { id, messages }, newest first.
 let chats = JSON.parse(localStorage.getItem("chats") || "[]");
@@ -103,6 +108,8 @@ if (old.length) chats.unshift({ id: Date.now(), messages: old });
 localStorage.removeItem("messages");
 let current = { id: Date.now() + 1, messages: [] };
 let stop = null;
+let leave = null;
+const LEFT = "Stopped, because you left the page";
 
 // Ember sends thoughts inside the text, llama.cpp sends them apart.
 function split(reply) {
@@ -110,22 +117,120 @@ function split(reply) {
   return match ? { thought: match[1].trim(), text: match[2] || "" } : reply;
 }
 
+const SYMBOLS = Object.fromEntries((
+  "times × cdot · div ÷ pm ± approx ≈ neq ≠ ne ≠ leq ≤ le ≤ geq ≥ ge ≥ ll ≪ gg ≫ in ∈ sum ∑ prod ∏ int ∫ " +
+  "infty ∞ partial ∂ nabla ∇ to → rightarrow → Rightarrow ⇒ implies ⇒ leftarrow ← top ⊤ odot ⊙ oplus ⊕ " +
+  "ldots … dots … cdots ⋯ mid | sim ∼ propto ∝ forall ∀ exists ∃ alpha α beta β gamma γ delta δ epsilon ε " +
+  "varepsilon ε eta η theta θ lambda λ mu μ pi π rho ρ sigma σ tau τ phi φ psi ψ omega ω Delta Δ Theta Θ " +
+  "Sigma Σ Phi Φ Omega Ω lfloor ⌊ rfloor ⌋ lceil ⌈ rceil ⌉ langle ⟨ rangle ⟩ checkmark ✓"
+).split(" ").flatMap((word, i, all) => i % 2 ? [] : [[word, all[i + 1]]]));
+
+// The part of LaTeX that models use most, as MathML, which the browser lays out.
+function math(node, source, block) {
+  const parts = source.match(/\\[a-zA-Z]+|\\[\s\S]|\d+(?:[.,]\d+)*|\s+|[\s\S]/g) || [];
+  const element = (tag, ...children) => {
+    const made = document.createElementNS("http://www.w3.org/1998/Math/MathML", tag);
+    made.append(...children);
+    return made;
+  };
+  let at = 0;
+  const skip = () => { while (/^\s/.test(parts[at] ?? "")) at++; };
+  const words = () => {
+    skip();
+    if (parts[at] !== "{") return parts[at++] ?? "";
+    let text = "", depth = 0;
+    do {
+      const part = parts[at++];
+      if (part === "{") depth++;
+      else if (part === "}") depth--;
+      else text += part.replace(/^\\(?=[^a-zA-Z])/, "");
+    } while (depth && at < parts.length);
+    return text;
+  };
+  // Only brackets after \left and \right grow with what they hold.
+  const operator = (text, grows = false) => {
+    const made = element("mo", text);
+    if (/^[()[\]{}|]$/.test(text)) made.setAttribute("stretchy", grows);
+    return made;
+  };
+  const one = () => {
+    skip();
+    const part = parts[at++];
+    if (part === undefined) return element("mrow");
+    if (part === "{") return row();
+    if (/^\d/.test(part)) return element("mn", part);
+    if (/^[a-zA-Z]$/.test(part)) return element("mi", part);
+    if (!/^\\[a-zA-Z]/.test(part)) return operator(part.replace(/^\\(?=.)/, "").replace(/^[,;:!]$/, part[0] === "\\" ? " " : "$&"));
+    const name = part.slice(1);
+    if (/^[dt]?frac$/.test(name)) return element("mfrac", one(), one());
+    if (name === "sqrt") return element("msqrt", one());
+    if (/^(text|mathrm|operatorname|textbf|textit|texttt)$/.test(name)) return element("mtext", words().replace(/^ | $/g, "\u00a0"));
+    if (/^(boxed|mathbf|mathbb|mathcal|mathit|boldsymbol|bm)$/.test(name)) return one();
+    if (/^(left|right)$/.test(name)) {
+      skip();
+      if (/^[()[\]|]$/.test(parts[at] ?? "")) return operator(parts[at++], true);
+      if (parts[at] === ".") at++;
+      return element("mrow");
+    }
+    if (/^(big|Big|bigg|Bigg|displaystyle|quad|qquad)$/.test(name)) {
+      return element("mrow", ...(name.includes("quad") ? [element("mtext", "\u2003")] : []));
+    }
+    return SYMBOLS[name] ? element(/^[α-ωΑ-Ω∞]$/.test(SYMBOLS[name]) ? "mi" : "mo", SYMBOLS[name]) : element("mtext", name);
+  };
+  const row = () => {
+    const made = element("mrow");
+    for (skip(); at < parts.length; skip()) {
+      if (parts[at] === "}") { at++; break; }
+      let base = /^[_^]$/.test(parts[at]) ? element("mrow") : one(), low, high;
+      for (skip(); /^[_^]$/.test(parts[at] ?? ""); skip()) {
+        if (parts[at++] === "_") low = one();
+        else high = one();
+      }
+      if (low && high) base = element("msubsup", base, low, high);
+      else if (low || high) base = element(low ? "msub" : "msup", base, low || high);
+      made.append(base);
+    }
+    return made;
+  };
+  const made = element("math");
+  if (block) made.setAttribute("display", "block");
+  while (at < parts.length) made.append(row());
+  node.append(made);
+}
+
 // Everything a model writes goes in as text, so it cannot run in the page.
 function inline(node, text) {
-  for (const bit of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/)) {
-    if (/^\*\*.+\*\*$/.test(bit)) make(node, "strong", "", bit.slice(2, -2));
-    else if (/^`.+`$/.test(bit)) make(node, "code", "", bit.slice(1, -1));
+  const pieces = /(`[^`\n]+`|\$\$[^\n]+?\$\$|\\\[[^\n]+?\\\]|\\\([^\n]+?\\\)|\$(?=\S)[^$\n]*[^$\s]\$(?!\d)|\$ [^$\n]+ \$(?!\d)|\*\*[^\n]+?\*\*)/;
+  for (const bit of text.split(pieces)) {
+    const tex = bit.match(/^(?:\$\$(.+)\$\$|\\\[(.+)\\\]|\\\((.+)\\\)|\$(.+)\$)$/);
+    if (/^`.+`$/.test(bit)) make(node, "code", "", bit.slice(1, -1));
+    else if (/^\*\*.+\*\*$/.test(bit)) inline(make(node, "strong"), bit.slice(2, -2));
+    else if (tex && bit.includes("\\begin")) make(node, "code", "", bit);
+    else if (tex) math(node, tex[1] ?? tex[2] ?? tex[3] ?? tex[4], tex[1] ?? tex[2]);
     else node.append(bit);
   }
 }
 
 function prose(node, text) {
-  let list = null, lines = [];
+  let list = null, table = null, lines = [];
+  // A formula over several lines becomes one line.
+  text = text.replace(/\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]/g, formula => formula.replace(/\s*\n\s*/g, " "));
   const flush = () => {
     if (lines.join("").trim()) inline(make(node, "p"), lines.join("\n").trim());
     lines = [];
   };
   for (const line of text.split("\n")) {
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      flush();
+      list = null;
+      if (/^[\s|:-]+$/.test(line)) continue;
+      const first = !table;
+      table ??= make(make(node, "div", "table"), "table");
+      const row = make(table, "tr");
+      for (const cell of line.trim().slice(1, -1).split("|")) inline(make(row, first ? "th" : "td"), cell.trim());
+      continue;
+    }
+    table = null;
     const heading = line.match(/^#{1,6} +(.+)/);
     const bullet = line.match(/^\s*[-*+] +(.+)/), number = line.match(/^\s*(\d+)[.)] +(.+)/);
     if (heading || /^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
@@ -240,6 +345,16 @@ async function send(text) {
   chat.scrollTop = chat.scrollHeight;
   const reply = { text: "", thought: "" };
   stop = new AbortController();
+  // Keeps what there is when the page closes in the middle of a reply.
+  let left = false;
+  leave = () => {
+    left = true;
+    const { text: content, thought } = split(reply);
+    if (!content) return localStorage.setItem("draft", text);
+    const answer = { role: "assistant", content, thought, note: LEFT };
+    const kept = { ...current, messages: [...messages, answer] };
+    localStorage.setItem("chats", JSON.stringify([kept, ...chats.filter(other => other !== current)]));
+  };
   $("send").textContent = "Stop";
   let error = "";
   try {
@@ -274,7 +389,8 @@ async function send(text) {
       if (atEnd) chat.scrollTop = chat.scrollHeight;
     }
   } catch (problem) {
-    if (problem.name === "AbortError") note.textContent = "Stopped";
+    if (left) note.textContent = LEFT;
+    else if (problem.name === "AbortError") note.textContent = "Stopped";
     else error = "The local server does not answer. Is flight/start.sh still running?";
   }
   note.classList.remove("busy");
@@ -294,7 +410,7 @@ async function send(text) {
     asked.remove();
     if (!$("box").value) $("box").value = text;
   }
-  stop = null;
+  stop = leave = null;
   $("send").textContent = "Send";
 }
 
@@ -323,7 +439,11 @@ $("new").addEventListener("click", () => stop || open({ id: Date.now(), messages
 $("temperature").addEventListener("input", () => $("shown").textContent = $("temperature").value);
 $("model").addEventListener("change", () => localStorage.setItem("model", $("model").value));
 
+addEventListener("pagehide", () => leave?.());
+
 open(chats[0] && old.length ? chats[0] : current);
+$("box").value = localStorage.getItem("draft") || "";
+localStorage.removeItem("draft");
 fetch("/models").then(response => response.json()).then(names => {
   for (const name of names) make($("model"), "option", "", name);
   const last = localStorage.getItem("model");
