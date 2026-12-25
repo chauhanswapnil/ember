@@ -10,6 +10,7 @@ import http.server
 import json
 import pathlib
 import platform
+import signal
 import socket
 import subprocess
 import sys
@@ -244,6 +245,9 @@ def main():
     except OSError:
         sys.exit(f"Port {PORT} is in use. Is this already running? See http://127.0.0.1:{PORT}")
     server.daemon_threads = True
+    # Closing the terminal window must stop the model too, not only Ctrl-C.
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.default_int_handler)
     print(f"Open http://127.0.0.1:{PORT}   (Ctrl-C here stops it)", flush=True)
     try:
         server.serve_forever()
