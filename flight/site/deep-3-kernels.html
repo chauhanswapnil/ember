@@ -102,8 +102,8 @@ sum     = sum   * rescale + weight * value
 answer is <code>sum / total</code>. Work through it by hand with scores 1, 3, 2 and check that it
 equals the plain softmax.</p>
 <p>SIMD-groups take turns at positions and combine their three results at the end with
-the same rule. Two query heads share each key and value, so one threadgroup serves
-both and reads the cache once. That alone made writing 21% faster after a
+the same rule. In the 0.6B two query heads share each key and value (in the 4B, four), so one threadgroup serves
+all of them and reads the cache once. That alone made writing 21% faster after a
 4,000-token prompt.</p>
 <h2><code>attend_batch</code>: a whole prompt against the cache</h2>
 <p>This does the same for 64 tokens at a time, as matrix products:</p>
@@ -115,9 +115,9 @@ both and reads the cache once. That alone made writing 21% faster after a
 </ol>
 <p>Rescaling a block's rows is a product with a <em>diagonal</em> matrix. It is skipped when no
 token found a new highest score, which is the usual case after a while.</p>
-<p>For a 4,000-token prompt this kernel is the bottleneck. Two ideas in
-<a href="docs-metal-md.html"><code>docs/metal.md</code></a> have not been tried: 16-bit floats in the products, and splitting it
-so that fewer sums stay in registers.</p>
+<p>For a 4,000-token prompt this kernel is the bottleneck. Three ideas in
+<a href="docs-metal-md.html"><code>docs/metal.md</code></a> have not been tried: 16-bit floats in the products, splitting it so
+that fewer sums stay in registers, and working on two heads at once.</p>
 <h2>How the CPU side drives it</h2>
 <p>In <a href="src-metal-rs.html"><code>src/metal.rs</code></a>, <code>record</code> puts kernels in a <em>command buffer</em>. Nothing runs yet. After
 128 kernels, or when somebody calls <code>read</code>, the buffer goes to the GPU, and the CPU

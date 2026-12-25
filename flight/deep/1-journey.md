@@ -90,4 +90,6 @@ the header.
 **Try it.** After each step in `attend`, add a line such as
 `eprintln!("queries {}", backend.read(&queries)?.len());`. Run a
 five-token prompt on the CPU with `--max-tokens 1`, and check every shape above. Then
-do the weight count for Qwen3-4B from its `config.json`.
+do the weight count for Qwen3-4B from its `config.json`. Its file has groups of 64
+weights and not 32, so it takes 4.5 bits per weight. You should get about 4,022 M
+weights and 2,263 MB.

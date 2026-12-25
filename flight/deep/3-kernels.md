@@ -73,8 +73,8 @@ answer is `sum / total`. Work through it by hand with scores 1, 3, 2 and check t
 equals the plain softmax.
 
 SIMD-groups take turns at positions and combine their three results at the end with
-the same rule. Two query heads share each key and value, so one threadgroup serves
-both and reads the cache once. That alone made writing 21% faster after a
+the same rule. In the 0.6B two query heads share each key and value (in the 4B, four), so one threadgroup serves
+all of them and reads the cache once. That alone made writing 21% faster after a
 4,000-token prompt.
 
 ## `attend_batch`: a whole prompt against the cache
@@ -89,9 +89,9 @@ This does the same for 64 tokens at a time, as matrix products:
 Rescaling a block's rows is a product with a *diagonal* matrix. It is skipped when no
 token found a new highest score, which is the usual case after a while.
 
-For a 4,000-token prompt this kernel is the bottleneck. Two ideas in
-`docs/metal.md` have not been tried: 16-bit floats in the products, and splitting it
-so that fewer sums stay in registers.
+For a 4,000-token prompt this kernel is the bottleneck. Three ideas in
+`docs/metal.md` have not been tried: 16-bit floats in the products, splitting it so
+that fewer sums stay in registers, and working on two heads at once.
 
 ## How the CPU side drives it
 
