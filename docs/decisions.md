@@ -19,11 +19,17 @@ cannot reorder additions for speed without changing all paths together.
 trait between them, because with one backend it would be a guess. The Metal step
 will show what the interface needs.
 
-## The KV cache is f32
+## The KV cache is 16-bit, or 32-bit for checking
 
-This keeps the full-precision path simple and exact, and is what the baseline
-measures. At 4,096 tokens it takes 0.94 GB, so the 4-bit step has to change it:
-16-bit floats halve it.
+At 4,096 tokens the cache takes 0.47 GB in 16-bit floats and twice that in 32-bit.
+The 32-bit one stays because the reference uses 32-bit floats throughout, so
+`ember verify` needs it for a tight tolerance.
+
+## One hand-vectorised loop
+
+The multiply loop in `ops.rs` uses the vector types in `simd.rs`. As a plain loop,
+its speed changed by up to ten times with the code around it. Everything else is
+left to the compiler.
 
 ## Dependencies
 
