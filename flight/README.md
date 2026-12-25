@@ -21,7 +21,8 @@ git checkout -- src   # throws away your changes to src/
 
 ## What you have
 
-The easiest way in is a page in your browser. **Chat** has every model, and **Learn**
+The easiest way in is a page in your browser. **Chat** has every model, **Inside** shows
+what a model expects at each token and layer, and **Learn**
 has this guide with the source code and the papers:
 
 ```sh

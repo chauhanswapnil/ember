@@ -110,7 +110,7 @@ CPU, then undo it with <code>git checkout -- src</code>. Predict the result firs
 </table></div>
 <div class="block"><pre tabindex="0"><code>cargo<span class="w"> </span>run<span class="w"> </span>--release<span class="w"> </span>--offline<span class="w"> </span>--<span class="w"> </span>generate<span class="w"> </span>--model<span class="w"> </span>models/Qwen3-0.6B-4bit<span class="w"> </span>--max-tokens<span class="w"> </span><span class="m">25</span><span class="w"> </span>--prompt<span class="w"> </span><span class="s2">"The capital of France is"</span>
 </code></pre></div>
-<p>What I saw is under &quot;Answers&quot;. Then run
+<p>What you should see is under &quot;Answers&quot;. Then run
 <code>cargo test --release --offline --test tiny</code> with one of them still in place, to
 see how the tests catch it.</p>
 

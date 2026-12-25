@@ -123,7 +123,8 @@ attention over 256 earlier tokens on average adds 29 M:</p>
 gets faster by</p>
 <div class="block"><pre tabindex="0"><code>1 / (1 - s + s / k)
 </code></pre></div>
-<p>Attention took 77% of the time on prompts in the long session. Twice as fast:
+<p>Attention took 77% of the GPU time on prompts in the first 12 turns of the recorded
+session, with the first Metal version. Twice as fast:
 1 / (0.23 + 0.385) = 1.63 times faster overall. Infinitely fast: 4.3 times. For
 matrix multiplication, at 21%, even infinitely fast gives only 1.27. That is why the
 work went into attention.</p>

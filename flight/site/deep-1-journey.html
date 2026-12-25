@@ -186,7 +186,8 @@ cache. That is the whole difference between reading a prompt and writing a reply
 <p>Check it against the file: 596 M weights at 5 bits each is 372.5 MB, and
 <code>ls -l models/Qwen3-0.6B-4bit</code> shows 372.7 MB. The rest is normalisation weights and
 the header.</p>
-<p><strong>Try it.</strong> Add an <code>eprintln!</code> of the length of each result in <code>attend</code>, run a
+<p><strong>Try it.</strong> After each step in <code>attend</code>, add a line such as
+<code>eprintln!(&quot;queries {}&quot;, backend.read(&amp;queries)?.len());</code>. Run a
 five-token prompt on the CPU with <code>--max-tokens 1</code>, and check every shape above. Then
 do the weight count for Qwen3-4B from its <code>config.json</code>.</p>
 
