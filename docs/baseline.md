@@ -25,6 +25,25 @@ disk again for every token is not usable.
 
 At a context of 4,096 tokens the 32-bit KV cache alone takes 0.94 GB.
 
+### 4-bit weights and 16-bit cache
+
+Commit `dc892f1`, same machine and day, with other apps open. The kernels changed
+between the two baselines, so the full-precision figures are repeated here.
+
+| Weights | Prompt + new tokens | Threads | Prompt (tokens/s) | Generation (tokens/s) | Peak resident | Peak footprint |
+| --- | --- | --- | --- | --- | --- | --- |
+| bf16 | 512 + 128 | 4 | 115 | 43.3 | 1,282 MB | 88 MB |
+| bf16 | 512 + 128 | 10 | 215 | 51.5 | 1,283 MB | 88 MB |
+| 4-bit | 512 + 128 | 4 | 116 | 24.0 | 462 MB | 87 MB |
+| 4-bit | 512 + 128 | 10 | 212 | 32.9 | 465 MB | 90 MB |
+| 4-bit | 3,968 + 128 (one run) | 10 | 115 | 22.3 | 862 MB | 487 MB |
+
+At a context of 4,096 tokens the peak is 862 MB, under the 1 GB target.
+
+4-bit generation is slower than full precision. The CPU expands every row to f32
+before it multiplies, and for a single token that costs more than reading less
+memory saves. The CPU path is the reference for the others, so we have left it.
+
 ## M1 Mac mini, 8 GB
 
-Not recorded yet.
+Not measured. That machine is in use for other work.
