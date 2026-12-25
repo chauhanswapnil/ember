@@ -359,7 +359,13 @@ smaller read saves. The GPU does the unpacking across thousands of lanes.
 divided by 0.373 GB is about 320 tokens per second as an upper limit. Reading the cache
 lowers it further as the context grows.
 
-**Part 4.** Bigger groups save about 6% of the file, because each scale and bias now
-serves twice as many weights, and perplexity should rise. Without importance the
-size stays the same and perplexity should rise too. How much of each is for you to
-measure: compare on the same text and number of windows.
+**Part 4.** On this MacBook with 8 windows, full precision scores 27.20 and the 4-bit
+model 28.38. The two changes, on only 2 windows and the CPU, so for the direction
+more than the exact size:
+
+| Model | Size | Perplexity |
+| --- | --- | --- |
+| Full precision | 1,198 MB | 18.92 |
+| 4-bit as it is | 373 MB | 19.57 |
+| Groups of 64 | 335 MB | 20.47 |
+| Without importance | 373 MB | 21.82 |
