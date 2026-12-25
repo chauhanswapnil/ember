@@ -10,6 +10,7 @@ in llama.cpp. One model is loaded at a time, to leave memory for everything else
 import http.server
 import json
 import mimetypes
+import os
 import pathlib
 import platform
 import signal
@@ -23,8 +24,8 @@ import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PORT = 8090
-LLAMA_PORT = 8091
+PORT = int(os.environ.get("PORT", 8090))
+LLAMA_PORT = PORT + 1
 CONTEXT = 8192
 WORKER = ROOT / "target/release/examples/worker"
 LOGS = ROOT / "reference/flight-logs"

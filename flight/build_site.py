@@ -287,7 +287,7 @@ def main():
         for name in names:
             code = (ROOT / name).read_text()
             about = re.match(r"//[!/]? (.+?)(?:\.\s|\.?\n\S*\n|:?\n//!?\n)", code, flags=re.S)
-            about = re.sub(r"\n//!?\s*", " ", about[1]) if about else ""
+            about = re.sub(r"\n//!?\s*|[\[\]`]+", lambda m: " " if "/" in m[0] else "", about[1]) if about else ""
             listing += (
                 f'<li><a href="{slug(name)}"><code>{name}</code></a> '
                 f"<small>{len(code.splitlines())} lines</small><p>{html.escape(about)}</p></li>"
