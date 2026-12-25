@@ -544,6 +544,41 @@ Object.assign(VISUALS, {
     draw();
   },
 
+  rope(box) {
+    const words = ["dog", "bites", "man"], drawing = svg(box, "", 170), note = document.createElement("p");
+    const shift = slider(box, "Words before these", [0, 12, 1, 0], () => draw());
+    box.append(note);
+    function draw() {
+      drawing.innerHTML = words.map((w, i) => {
+        const x = 130 + i * 210, a = (shift() + i) * Math.PI / 6 - Math.PI / 2;
+        return `<circle cx="${x}" cy="70" r="52" fill="var(--raised)" stroke="var(--line)" stroke-width="2"/>` +
+          `<path d="M${x} 70L${x + 42 * Math.cos(a)} ${70 + 42 * Math.sin(a)}" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/>` +
+          `<text x="${x}" y="148" text-anchor="middle">${w}, place ${shift() + i + 1}</text>`;
+      }).join("");
+      note.textContent = "Every hand turns by one hour for each place. Move the slider: all the hands turn, but the angle between two neighbours stays the same. So attention can feel how far apart two words are, wherever they stand.";
+    }
+    draw();
+  },
+
+  ahead(box) {
+    const text = ["the", "red", "balloon", "flew", "over"], reply = ["The", "story:", "the", "red", "balloon", "flew", "away"];
+    // Each step: how many tokens are certain, which guesses are shown, and whether they were checked.
+    const steps = [[2, 0, "The prompt contains \"the red balloon flew over\". The model has written two tokens."],
+      [3, 0, "It writes \"the\". That word was in the prompt, so perhaps the same words follow again."],
+      [3, 4, "Copy the next four words from the prompt as a guess. This costs almost nothing."],
+      [6, -1, "Check all four in one pass, like reading a prompt. Three are right. The fourth, \"over\", is wrong."],
+      [7, 0, "Keep the right ones. The same pass also gives the correct next token, \"away\". Four tokens for the price of one."]];
+    const pieces = el(box, "div", "pieces"), note = el(box, "p");
+    player(box, 4, at => {
+      const [sure, guesses, says] = steps[at];
+      pieces.replaceChildren();
+      reply.slice(0, sure).forEach((w, i) => el(pieces, "span", at === 3 && i > 2 || at === 4 && i === 6 ? "lit" : "", w));
+      if (guesses > 0) text.slice(1).forEach(w => el(pieces, "span", "wait", `${w}?`));
+      if (guesses < 0) el(pieces, "span", "wrong", "over");
+      note.textContent = says;
+    }, 2600);
+  },
+
   carry(box) {
     const choices = el(box, "div", "controls"), drawing = svg(box, "", 170), note = el(box, "p");
     const kinds = ["Writing one token", "Reading 512 tokens"];

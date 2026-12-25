@@ -8,5 +8,8 @@
 <div class="visual" data-visual="layers"></div>
 <p>At the end, the vector is compared with every token in the vocabulary by a dot product. That gives 151,936 scores, called <b>logits</b>, and softmax turns them into chances. You are back at lesson 1.</p>
 <p>That whole design is called a <b>transformer</b>, and you now know its main parts. Two small ones are left for later: a trick that tells attention how far apart two words are (<b>RoPE</b>), and rescaling the numbers between steps so that they stay a sensible size (<b>normalising</b>).</p>
+<h2>How does it know the order of words?</h2>
+<p>"Dog bites man" and "man bites dog" have the same words. RoPE turns each query and key by an angle that depends on its place, like the hand of a clock:</p>
+<div class="visual" data-visual="rope"></div>
 <div class="ember">In Ember: <code>hidden_states</code> in <code>src/model.rs</code> is the loop over the layers. The <a href="/inside" class="served">Inside</a> tab shows every layer's guess for your own text.</div>
 <details><summary>Check yourself: put these in order: logits, embedding, token id, layers, softmax.</summary><p>Token id, embedding, layers, logits, softmax.</p></details>

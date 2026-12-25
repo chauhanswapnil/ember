@@ -10,5 +10,9 @@
 <ul><li>a <b>smaller</b> model writes faster, and so does one with fewer bits</li>
 <li>a <b>long chat</b> gets slower: the cache has to be carried too</li>
 <li><b>reading</b> a prompt is much faster than writing: the weights are carried once and used for hundreds of tokens, so the cook is finally busy</li></ul>
+<h2>A trick: guess ahead</h2>
+<p>Reading many tokens at once is cheap, and writing one by one is slow. So let something cheap guess a few tokens, and let the model check them all in one go. This is <b>speculative decoding</b>. The reply is exactly what greedy writing would have given, because every wrong guess is thrown away.</p>
+<div class="visual" data-visual="ahead"></div>
+<p>You will build this one yourself, in part 6 of the guide.</p>
 <div class="ember">In Ember: <code>src/metal.rs</code> gives work to the GPU and <code>src/kernels.metal</code> is what it runs. <code>flight/deep/2-performance.md</code> does these sums properly.</div>
 <details><summary>Check yourself: a new Mac has twice the arithmetic and the same bandwidth. What gets faster?</summary><p>Reading prompts. Writing would stay about the same, because it waits for memory.</p></details>

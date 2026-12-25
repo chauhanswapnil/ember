@@ -20,7 +20,7 @@
 .bars .hit { outline: 2px solid var(--accent); border-radius: 8px; }
 .said { min-height: 3.2em; padding: 12px 14px; background: var(--raised); border-radius: 8px; font: 18px/1.5 var(--prose); white-space: pre-wrap; }
 .said b { color: var(--accent); }
-.pieces { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; min-height: 54px; }
+.pieces { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px; margin-top: 14px; min-height: 54px; }
 .pieces span { padding: 5px 9px; border-radius: 7px; background: var(--tint); font: 16px var(--mono); white-space: pre; text-align: center; }
 .pieces small { display: block; margin: 0; color: var(--soft); }
 .words { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
@@ -45,6 +45,7 @@
 .filling i { height: 13px; border-radius: 3px; transition: background .2s; }
 .pieces .lit { background: var(--accent); color: var(--on-accent); }
 .pieces .wait { opacity: .4; }
+.pieces .wrong { background: var(--line); text-decoration: line-through; }
 .pieces .mine { background: var(--line); }
 @keyframes appear { from { opacity: .25; } }
 @keyframes run { to { stroke-dashoffset: -15; } }
