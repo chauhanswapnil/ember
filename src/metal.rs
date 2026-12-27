@@ -44,6 +44,9 @@ const ROW_MULTIPLE: usize = 16;
 /// memory, and the limit is 32 KB.
 const ATTENTION_SIMDGROUPS: usize = 56;
 
+/// SIMD-groups in a threadgroup of `attend_batch`. Each pair computes 8 tokens.
+const BATCH_SIMDGROUPS: usize = 8;
+
 /// Metal allows 1,024 threads in a threadgroup.
 const MAX_SIMDGROUPS: usize = 32;
 
@@ -857,11 +860,17 @@ impl Backend for Metal {
             ];
             (one, scratch, Grid::Groups([kv_heads, 1, 1], simdgroups))
         } else {
-            // 32 keys or values. For each token, its scores for them, the highest
-            // score and the total weight.
-            let scratch = [32 * head_bytes, 64 * (32 + 2) * size_of::<f32>()];
-            let groups = [heads, tokens.div_ceil(64), 1];
-            (batch, scratch, Grid::Groups(groups, 4))
+            // 32 keys or values, and the scores of 8 tokens for each SIMD-group.
+            let number = match cache.precision {
+                Precision::Full => size_of::<f32>(),
+                Precision::Half | Precision::Byte => size_of::<u16>(),
+            };
+            let scratch = [
+                32 * head_dim * number,
+                BATCH_SIMDGROUPS * 8 * 32 * size_of::<f32>(),
+            ];
+            let groups = [heads, tokens.div_ceil(BATCH_SIMDGROUPS / 2 * 8), 1];
+            (batch, scratch, Grid::Groups(groups, BATCH_SIMDGROUPS))
         };
         self.record(Dispatch {
             kernel,

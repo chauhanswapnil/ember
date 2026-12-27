@@ -350,29 +350,33 @@ struct AttentionParams {
 // Stands for minus infinity, which fast maths may not handle.
 constant float LOWEST = -1e30;
 
+// Each kind of rows names the type that holds its numbers exactly. `unscaled` gives
+// group `i` counted from the start of `row`, which may be in a later row. What it
+// returns still has to be multiplied by the `scale` of the row that it is in.
+
 // Rows of half4 or float4.
-template <typename Number>
+template <typename T>
 struct Floats {
-    typedef Number Element;
+    typedef T Number;
+    typedef vec<T, 4> Element;
 
     static uint row_length(uint width) { return width; }
     static float scale(device const Element *, uint) { return 1; }
-    // Group `i` counted from the start of `row`, which may be in a later row.
-    static float4 read(device const Element *rows, uint row, uint i, uint width) {
-        return float4(rows[row * width + i]);
+    static Element unscaled(device const Element *rows, uint row, uint i, uint width) {
+        return rows[row * width + i];
     }
 };
 
 // Rows of 8-bit codes from -127 to 127. A float that scales them all takes the place
 // of one more group.
 struct Bytes {
+    typedef half Number;
     typedef char4 Element;
 
     static uint row_length(uint width) { return width + 1; }
     static float scale(device const Element *row, uint width) { return as_type<float>(row[width]); }
-    static float4 read(device const Element *rows, uint row, uint i, uint width) {
-        device const Element *from = rows + (row + i / width) * (width + 1);
-        return float4(from[i % width]) * scale(from, width);
+    static half4 unscaled(device const Element *rows, uint row, uint i, uint width) {
+        return half4(rows[(row + i / width) * (width + 1) + i % width]);
     }
 };
 
@@ -506,147 +510,168 @@ template <typename Stored>
     }
 }
 
-// Many tokens. A threadgroup of four SIMD-groups computes one head for 64 tokens,
-// and each SIMD-group 16 of them. Works through the positions 32 at a time with the
-// same running softmax as `attend_one`, one for each token.
+// How far a score may rise above the one that a token's weights are relative to,
+// before its running sums are scaled down. A weight is then at most e^16, which
+// costs a float neither range nor precision.
+constant float HEADROOM = 16;
+
+// Many tokens. A threadgroup computes one head, and each pair of its SIMD-groups 8
+// tokens of that: one takes the first half of every query, key and value, and the
+// other the rest. They add up their halves of a score, and then both go through the
+// same softmax. It runs over 32 positions at a time, like the one in `attend_one`.
+//
+// Keys and values stay in the type that holds them exactly, which is `half` for the
+// 16-bit and the 8-bit cache. Queries, scores and sums are 32-bit.
 template <typename Stored>
 [[kernel]] void attend_batch(constant AttentionParams &p [[buffer(0)]],
                              device const float *queries [[buffer(1)]],
                              device const typename Stored::Element *keys [[buffer(2)]],
                              device const typename Stored::Element *values [[buffer(3)]],
                              device float *out [[buffer(4)]],
-                             threadgroup float *history [[threadgroup(0)]],
+                             threadgroup typename Stored::Number *history [[threadgroup(0)]],
                              threadgroup float *scratch [[threadgroup(1)]],
                              uint2 threadgroup_index [[threadgroup_position_in_grid]],
                              uint thread_index [[thread_index_in_threadgroup]],
                              uint simdgroup [[simdgroup_index_in_threadgroup]],
+                             uint simdgroups [[simdgroups_per_threadgroup]],
                              uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint POSITIONS = 32, TOKENS = 16;
-    // Up to 128 values per head. The host checks this.
-    constexpr uint BLOCKS = 16;
+    typedef typename Stored::Number Number;
+    typedef simdgroup_matrix<Number, 8, 8> Block;
+    constexpr uint POSITIONS = 32, TOKENS = 8, KEY_BLOCKS = POSITIONS / 8;
+    // Up to 128 values per head, so 64 for each half. The host checks this. Loops
+    // that index matrices run to this constant, so that the compiler can unroll them
+    // and keep the matrices in registers.
+    constexpr uint BLOCKS = 8;
+    uint threads = simdgroups * LANES;
+    uint group_tokens = simdgroups / 2 * TOKENS;
     uint head = threadgroup_index.x;
-    uint group_token = threadgroup_index.y * 4 * TOKENS;
-    uint first_token = group_token + simdgroup * TOKENS;
-    uint blocks = p.head_dim / 8;
-    uint width = p.head_dim / 4;
-    uint first_row = head / (p.heads / p.kv_heads) * p.capacity;
-    uint end = p.first_position + min(group_token + 4 * TOKENS, p.tokens);
-    uint row_length = p.heads * p.head_dim;
-    uint first_query = first_token * row_length + head * p.head_dim;
+    uint group_token = threadgroup_index.y * group_tokens;
+    uint first_token = group_token + simdgroup / 2 * TOKENS;
     bool has_tokens = first_token < p.tokens;
+
+    uint all_blocks = p.head_dim / 8, first_half = (all_blocks + 1) / 2;
+    uint first_block = simdgroup % 2 * first_half;
+    uint blocks = simdgroup % 2 == 0 ? first_half : all_blocks - first_half;
+
+    uint width = p.head_dim / 4;
+    uint stored_length = Stored::row_length(width);
+    uint first_row = head / (p.heads / p.kv_heads) * p.capacity;
+    uint end = p.first_position + min(group_token + group_tokens, p.tokens);
+    uint row_length = p.heads * p.head_dim;
+    uint first_query = first_token * row_length + head * p.head_dim + first_block * 8;
     float scale = rsqrt(float(p.head_dim));
 
-    // Scores by token and position, then the highest score and the total weight of
-    // each token. All lanes agree on those, so one of them writes.
-    threadgroup float *scores = scratch + simdgroup * TOKENS * (POSITIONS + 2);
-    threadgroup float *highest = scores + TOKENS * POSITIONS;
-    threadgroup float *totals = highest + TOKENS;
-    if (lane < TOKENS) {
-        highest[lane] = LOWEST;
-        totals[lane] = 0;
-    }
+    threadgroup float *scores = scratch + simdgroup * TOKENS * POSITIONS;
+    threadgroup const float *other_scores = scratch + (simdgroup ^ 1) * TOKENS * POSITIONS;
+    threadgroup vec<Number, 4> *copy = (threadgroup vec<Number, 4> *)history;
+    threadgroup const Number *my_history = history + first_block * 8;
 
-    simdgroup_float8x8 sums[2][BLOCKS];
-    for (uint b = 0; b < blocks; b++) {
-        sums[0][b] = make_filled_simdgroup_matrix<float, 8>(0.0f);
-        sums[1][b] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+    simdgroup_float8x8 query[BLOCKS], sums[BLOCKS];
+#pragma unroll
+    for (uint b = 0; b < BLOCKS; b++) {
+        sums[b] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+        if (has_tokens && b < blocks) {
+            simdgroup_load(query[b], queries + first_query + b * 8, row_length);
+        }
+    }
+    // For each token, the score that has a weight of 1, and the sum of all weights.
+    float base[TOKENS], totals[TOKENS];
+    for (uint t = 0; t < TOKENS; t++) {
+        base[t] = LOWEST;
+        totals[t] = 0;
     }
 
     for (uint position = 0; position < end; position += POSITIONS) {
-        uint length = POSITIONS * width;
-        threadgroup float4 *copy = (threadgroup float4 *)history;
-
+        uint row = first_row + position;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = thread_index; i < length; i += 4 * LANES) {
-            copy[i] = Stored::read(keys, first_row + position, i, width);
+        for (uint i = thread_index; i < POSITIONS * width; i += threads) {
+            copy[i] = Stored::unscaled(keys, row, i, width);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (has_tokens) {
-            simdgroup_float8x8 products[2][POSITIONS / 8];
-            for (uint k = 0; k < POSITIONS / 8; k++) {
-                products[0][k] = make_filled_simdgroup_matrix<float, 8>(0.0f);
-                products[1][k] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+            simdgroup_float8x8 products[KEY_BLOCKS];
+            for (uint k = 0; k < KEY_BLOCKS; k++) {
+                products[k] = make_filled_simdgroup_matrix<float, 8>(0.0f);
             }
-            for (uint b = 0; b < blocks; b++) {
-                simdgroup_float8x8 query[2], key[POSITIONS / 8];
-                for (uint t = 0; t < 2; t++) {
-                    simdgroup_load(query[t], queries + first_query + t * 8 * row_length + b * 8,
-                                   row_length);
-                }
-                for (uint k = 0; k < POSITIONS / 8; k++) {
-                    simdgroup_load(key[k], history + k * 8 * p.head_dim + b * 8, p.head_dim,
-                                   ulong2(0, 0), true);
-                }
-                for (uint t = 0; t < 2; t++) {
-                    for (uint k = 0; k < POSITIONS / 8; k++) {
-                        simdgroup_multiply_accumulate(products[t][k], query[t], key[k],
-                                                      products[t][k]);
+#pragma unroll
+            for (uint b = 0; b < BLOCKS; b++) {
+                if (b < blocks) {
+#pragma unroll
+                    for (uint k = 0; k < KEY_BLOCKS; k++) {
+                        Block key;
+                        simdgroup_load(key, my_history + k * 8 * p.head_dim + b * 8, p.head_dim,
+                                       ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(products[k], query[b], key, products[k]);
                     }
                 }
             }
-            for (uint t = 0; t < 2; t++) {
-                for (uint k = 0; k < POSITIONS / 8; k++) {
-                    simdgroup_store(products[t][k], scores + t * 8 * POSITIONS + k * 8, POSITIONS);
-                }
+            for (uint k = 0; k < KEY_BLOCKS; k++) {
+                simdgroup_store(products[k], scores + k * 8, POSITIONS);
             }
         }
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = thread_index; i < length; i += 4 * LANES) {
-            copy[i] = Stored::read(values, first_row + position, i, width);
+        for (uint i = thread_index; i < POSITIONS * width; i += threads) {
+            copy[i] = Stored::unscaled(values, row, i, width);
+        }
+        // Each lane has one position's scores for all tokens.
+        float weights[TOKENS], rescale[TOKENS];
+        bool any_rescale = false;
+        if (has_tokens) {
+            uint stored_row = (row + lane) * stored_length;
+            float key_scale = scale * Stored::scale(keys + stored_row, width);
+            float value_scale = Stored::scale(values + stored_row, width);
+            for (uint t = 0; t < TOKENS; t++) {
+                uint token = first_token + t, i = t * POSITIONS + lane;
+                bool visible = position + lane <= p.first_position + token && token < p.tokens;
+                float score = visible ? (scores[i] + other_scores[i]) * key_scale : LOWEST;
+                float highest = simd_max(score);
+                rescale[t] = 1;
+                if (highest > base[t] + HEADROOM) {
+                    rescale[t] = exp(base[t] - highest);
+                    base[t] = highest;
+                    any_rescale = true;
+                }
+                float weight = visible ? exp(score - base[t]) : 0;
+                totals[t] = totals[t] * rescale[t] + simd_sum(weight);
+                weights[t] = weight * value_scale;
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (!has_tokens) {
             continue;
         }
 
-        // Each lane has one position's scores for all tokens.
-        float rescale[TOKENS];
-        bool any_higher = false;
-        for (uint t = 0; t < TOKENS; t++) {
-            uint token = first_token + t;
-            bool visible = position + lane <= p.first_position + token && token < p.tokens;
-            float score = visible ? scores[t * POSITIONS + lane] * scale : LOWEST;
-            float before = highest[t];
-            float higher = max(before, simd_max(score));
-            float weight = visible ? exp(score - higher) : 0;
-            float total = simd_sum(weight);
-            scores[t * POSITIONS + lane] = weight;
-            rescale[t] = exp(before - higher);
-            any_higher = any_higher || higher > before;
-            if (lane == 0) {
-                highest[t] = higher;
-                totals[t] = totals[t] * rescale[t] + total;
+        // From here on `scores` is this SIMD-group's own.
+        if (any_rescale && position > 0) {
+            simdgroup_float8x8 diagonal;
+            for (uint i = lane; i < 64; i += LANES) {
+                scores[i] = i / 8 == i % 8 ? rescale[i / 8] : 0;
             }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            simdgroup_load(diagonal, scores, 8);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+            for (uint b = 0; b < BLOCKS; b++) {
+                sums[b] = diagonal * sums[b];
+            }
+        }
+        for (uint t = 0; t < TOKENS; t++) {
+            scores[t * POSITIONS + lane] = weights[t];
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        simdgroup_float8x8 weights[2][POSITIONS / 8];
-        for (uint t = 0; t < 2; t++) {
-            for (uint k = 0; k < POSITIONS / 8; k++) {
-                simdgroup_load(weights[t][k], scores + t * 8 * POSITIONS + k * 8, POSITIONS);
-            }
+        simdgroup_float8x8 weight[KEY_BLOCKS];
+        for (uint k = 0; k < KEY_BLOCKS; k++) {
+            simdgroup_load(weight[k], scores + k * 8, POSITIONS);
         }
-        if (any_higher && position > 0) {
-            for (uint t = 0; t < 2; t++) {
-                simdgroup_float8x8 diagonal;
-                simdgroup_barrier(mem_flags::mem_threadgroup);
-                for (uint i = lane; i < 64; i += LANES) {
-                    scores[i] = i / 8 == i % 8 ? rescale[t * 8 + i / 8] : 0;
-                }
-                simdgroup_barrier(mem_flags::mem_threadgroup);
-                simdgroup_load(diagonal, scores, 8);
-                for (uint b = 0; b < blocks; b++) {
-                    sums[t][b] = diagonal * sums[t][b];
-                }
-            }
-        }
-        for (uint b = 0; b < blocks; b++) {
-            for (uint k = 0; k < POSITIONS / 8; k++) {
-                simdgroup_float8x8 value;
-                simdgroup_load(value, history + k * 8 * p.head_dim + b * 8, p.head_dim);
-                for (uint t = 0; t < 2; t++) {
-                    simdgroup_multiply_accumulate(sums[t][b], weights[t][k], value, sums[t][b]);
+#pragma unroll
+        for (uint b = 0; b < BLOCKS; b++) {
+            if (b < blocks) {
+#pragma unroll
+                for (uint k = 0; k < KEY_BLOCKS; k++) {
+                    Block value;
+                    simdgroup_load(value, my_history + k * 8 * p.head_dim + b * 8, p.head_dim);
+                    simdgroup_multiply_accumulate(sums[b], weight[k], value, sums[b]);
                 }
             }
         }
@@ -655,18 +680,18 @@ template <typename Stored>
     if (!has_tokens) {
         return;
     }
-    for (uint t = 0; t < 2; t++) {
-        simdgroup_float8x8 diagonal;
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = lane; i < 64; i += LANES) {
-            float total = totals[t * 8 + i / 8];
-            scores[i] = i / 8 == i % 8 && total > 0 ? 1 / total : 0;
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-        simdgroup_load(diagonal, scores, 8);
-        for (uint b = 0; b < blocks; b++) {
-            simdgroup_store(diagonal * sums[t][b],
-                            out + first_query + t * 8 * row_length + b * 8, row_length);
+    simdgroup_float8x8 diagonal;
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = lane; i < 64; i += LANES) {
+        float total = totals[i / 8];
+        scores[i] = i / 8 == i % 8 && total > 0 ? 1 / total : 0;
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_load(diagonal, scores, 8);
+#pragma unroll
+    for (uint b = 0; b < BLOCKS; b++) {
+        if (b < blocks) {
+            simdgroup_store(diagonal * sums[b], out + first_query + b * 8, row_length);
         }
     }
 }
@@ -677,8 +702,8 @@ template <typename Stored>
     template [[host_name("attend_batch_" name)]] [[kernel]] decltype(attend_batch<type>)           \
         attend_batch<type>;
 
-ATTEND("half", Floats<half4>)
-ATTEND("float", Floats<float4>)
+ATTEND("half", Floats<half>)
+ATTEND("float", Floats<float>)
 ATTEND("byte", Bytes)
 
 template [[host_name("store_cache_half")]] [[kernel]] decltype(store_cache<half4>)
