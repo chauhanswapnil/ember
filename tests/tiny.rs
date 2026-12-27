@@ -357,6 +357,8 @@ mod metal {
 
     /// Scores that keep rising by far more than `HEADROOM` in `kernels.metal`, so that
     /// what was summed up has to be scaled down again and again, and that keep falling.
+    /// The steps are powers of two, so that the scores themselves are exact: at 160, a
+    /// score's own rounding moves a weight by about 0.0001.
     #[test]
     fn attention_copes_with_rising_and_falling_scores() {
         let gpu = Metal::new().unwrap();
@@ -367,7 +369,7 @@ mod metal {
             capacity: limit,
         };
         let cols = shape.kv_heads * shape.head_dim;
-        for (direction, step) in [(1.0, 0.1), (-1.0, 0.1), (1.0, 0.02)] {
+        for (direction, step) in [(1.0, 0.125), (-1.0, 0.125), (1.0, 0.015625)] {
             for precision in [Precision::Full, Precision::Half, Precision::Byte] {
                 let mut on_cpu = Cpu.layer_cache(shape, limit, precision).unwrap();
                 let mut on_gpu = gpu.layer_cache(shape, limit, precision).unwrap();
