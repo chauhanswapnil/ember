@@ -23,13 +23,17 @@ use ember::verify::{Reference, Tolerance};
 /// How far logits of a real model may be apart. How these values were chosen is
 /// in `docs/correctness.md`.
 fn tolerance(exact: bool, precision: Precision) -> Tolerance {
-    let (reference, cache) = match (exact, precision) {
-        (true, _) => (5e-4, 0.0),
-        (false, Precision::Full) => (5e-4, 2e-3),
-        (false, Precision::Half) => (5e-2, 1e-1),
-        (false, Precision::Byte) => (3.6, 3.6),
+    let (reference, cache, near_tie) = match (exact, precision) {
+        (true, _) => (5e-4, 0.0, 5e-4),
+        (false, Precision::Full) => (5e-4, 2e-3, 5e-4),
+        (false, Precision::Half) => (5e-2, 1e-1, 5e-2),
+        (false, Precision::Byte) => (3.6, 3.6, 0.25),
     };
-    Tolerance { reference, cache }
+    Tolerance {
+        reference,
+        cache,
+        near_tie,
+    }
 }
 
 const USAGE: &str = "\
@@ -195,8 +199,8 @@ fn verify<B: Backend>(backend: B, mut options: Options) -> Result<ExitCode> {
 
     let tolerance = tolerance(B::EXACT, precision);
     println!(
-        "tolerance {:e}, with the cache on and off {:e}",
-        tolerance.reference, tolerance.cache
+        "tolerance {:e}, with the cache on and off {:e}, for near-ties {:e}",
+        tolerance.reference, tolerance.cache, tolerance.near_tie
     );
     let passed = reference.check(&model, &tokenizer, tolerance, precision, |report| {
         println!("{report}")

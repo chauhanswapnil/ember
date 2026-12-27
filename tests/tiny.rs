@@ -15,6 +15,7 @@ use ember::verify::{Reference, Tolerance};
 const TOLERANCE: Tolerance = Tolerance {
     reference: 2e-5,
     cache: 0.0,
+    near_tie: 2e-5,
 };
 
 fn fixture(name: &str) -> PathBuf {

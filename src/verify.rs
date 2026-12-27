@@ -47,6 +47,8 @@ pub struct Tolerance {
     pub reference: f32,
     /// Between logits with and without the KV cache.
     pub cache: f32,
+    /// Between the reference's top two logits where the greedy output differs.
+    pub near_tie: f32,
 }
 
 /// What was found for one case. Differences are the largest over all values.
@@ -226,7 +228,7 @@ impl Reference {
             let token = argmax(logits) as u32;
             if token != step.token {
                 let gap = step.logit - step.runner_up_logit;
-                greedy = if token == step.runner_up && gap <= tolerance.reference {
+                greedy = if token == step.runner_up && gap <= tolerance.near_tie {
                     Greedy::NearTie { step: i, gap }
                 } else {
                     Greedy::Different { step: i, gap }

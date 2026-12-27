@@ -56,6 +56,46 @@ passes all 11 prompts of the [correctness check](correctness.md): logits within
 off. `cargo test` repeats this on a tiny model. The check uses a 32-bit cache, as
 the reference does.
 
+## The 8-bit cache
+
+`--cache-bits 8` stores each head's key and value as whole numbers from -127 to 127
+with one 32-bit scale: 132 bytes for 128 numbers instead of 256, or 52%.
+
+Perplexity with 4-bit weights, on the M4's GPU, 2026-12-27. The change is paired, token
+by token, with its standard error.
+
+| Model | Text | Windows | 16-bit cache | 8-bit cache | Change |
+| --- | --- | --- | --- | --- | --- |
+| Qwen3-0.6B | WikiText-2 test | 64 of 1,024 | 24.73 | 24.90 | +0.66% ± 0.07 |
+| Qwen3-0.6B | WikiText-2 test | 4 of 16,384 | 18.57 | 18.68 | +0.58% ± 0.08 |
+| Qwen3-0.6B | agent session | 1 of 34,000 | 4.640 | 4.647 | +0.14% ± 0.11 |
+| Qwen3-4B | agent session | 1 of 16,384 | 3.964 | 3.990 | +0.66% ± 0.11 |
+
+The cost shows no clear growth with the length of the context. Going from full precision
+to 4-bit weights costs 5.6% on WikiText, about nine times as much.
+
+Nearly all of it comes from the keys. Qwen3 multiplies each dimension of a key by a
+learned weight, and in some layers one weight is 40 times the typical one. That
+dimension sets the scale and leaves the others with a few steps each. So the model
+moves the weights from the keys to the queries when it loads: `balance` in
+[model.rs](../src/model.rs). It uses powers of two, so no result changes unless the
+cache rounds.
+
+On the CPU, WikiText in windows of 1,024. The first four rows use 4 windows and the
+rest use 8, so compare them only roughly:
+
+| 8-bit parts | Scale for every | Balanced | Change |
+| --- | --- | --- | --- |
+| values | 128 | | +0.02% ± 0.02 |
+| keys | 128 | no | +3.9% ± 0.8 |
+| keys | 32 | no | +1.5% ± 0.5 |
+| both | 32 | yes | +0.66% ± 0.14 |
+| both (chosen) | 128 | yes | +0.58% ± 0.15 |
+| both, but 10-bit keys | 128 | yes | +0.04% ± 0.04 |
+
+With 10-bit keys the cost would all but vanish, for 58% of the 16-bit cache instead of
+52%. They do not fit whole bytes, so they need more complicated kernels.
+
 ## What did not help
 
 Measured on 12 windows of WikiText, where full precision scores 23.06:
