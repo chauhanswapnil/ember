@@ -537,8 +537,11 @@ constant float HEADROOM = 16;
 // and takes those through the softmax for both. It runs over 32 positions at a time,
 // like the one in `attend_one`.
 //
-// Nothing here may index an array in registers by a number that is only known when it
-// runs. The GPU would then need a stack, which is slow and takes 29 MB.
+// Registers are what limits this kernel. If it needs more than there are, or indexes an
+// array in them by a number that is only known when it runs, the GPU keeps a stack for
+// every thread. Holding the queries in registers made it 23% slower and took 23 MB.
+// The attribute that Metal has for spotting this, `maxTotalThreadsPerThreadgroup`, did
+// not change, but the process's footprint did.
 //
 // Keys and values stay in the type that holds them exactly, which is `half` for the
 // 16-bit and the 8-bit cache. Queries, scores and sums are 32-bit.
@@ -590,13 +593,10 @@ template <typename Stored>
     threadgroup vec<Number, 4> *copy = (threadgroup vec<Number, 4> *)history;
     threadgroup const Number *my_history = history + first_block * 8;
 
-    simdgroup_float8x8 query[BLOCKS], sums[BLOCKS];
+    simdgroup_float8x8 sums[BLOCKS];
 #pragma unroll
     for (uint b = 0; b < BLOCKS; b++) {
         sums[b] = make_filled_simdgroup_matrix<float, 8>(0.0f);
-        if (has_tokens && b < blocks) {
-            simdgroup_load(query[b], queries + first_query + b * 8, row_length);
-        }
     }
     // For 4 of the tokens, the score that has a weight of 1, and the sum of all weights.
     float base[OWN], totals[OWN];
@@ -622,12 +622,14 @@ template <typename Stored>
 #pragma unroll
             for (uint b = 0; b < BLOCKS; b++) {
                 if (b < blocks) {
+                    simdgroup_float8x8 query;
+                    simdgroup_load(query, queries + first_query + b * 8, row_length);
 #pragma unroll
                     for (uint k = 0; k < KEY_BLOCKS; k++) {
                         Block key;
                         simdgroup_load(key, my_history + k * 8 * HEAD_DIM + b * 8, HEAD_DIM,
                                        ulong2(0, 0), true);
-                        simdgroup_multiply_accumulate(products[k], query[b], key, products[k]);
+                        simdgroup_multiply_accumulate(products[k], query, key, products[k]);
                     }
                 }
             }
