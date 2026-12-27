@@ -510,6 +510,10 @@ template <typename Stored>
     }
 }
 
+// Set when `attend_batch` is prepared, because matrices that a loop indexes only stay
+// in registers if the compiler can unroll the loop.
+constant uint HEAD_DIM [[function_constant(0)]];
+
 // How far a score may rise above the one that a token's weights are relative to,
 // before its running sums are scaled down. A weight is then at most e^16, which
 // costs a float neither range nor precision.
@@ -538,9 +542,7 @@ template <typename Stored>
     typedef typename Stored::Number Number;
     typedef simdgroup_matrix<Number, 8, 8> Block;
     constexpr uint POSITIONS = 32, TOKENS = 8, KEY_BLOCKS = POSITIONS / 8;
-    // Up to 128 values per head, so 64 for each half. The host checks this. Loops
-    // that index matrices run to this constant, so that the compiler can unroll them
-    // and keep the matrices in registers.
+    // Up to 128 values per head, so 64 for each half. The host checks this.
     constexpr uint BLOCKS = 8;
     uint threads = simdgroups * LANES;
     uint group_tokens = simdgroups / 2 * TOKENS;
@@ -549,17 +551,17 @@ template <typename Stored>
     uint first_token = group_token + simdgroup / 2 * TOKENS;
     bool has_tokens = first_token < p.tokens;
 
-    uint all_blocks = p.head_dim / 8, first_half = (all_blocks + 1) / 2;
+    uint all_blocks = HEAD_DIM / 8, first_half = (all_blocks + 1) / 2;
     uint first_block = simdgroup % 2 * first_half;
     uint blocks = simdgroup % 2 == 0 ? first_half : all_blocks - first_half;
 
-    uint width = p.head_dim / 4;
+    uint width = HEAD_DIM / 4;
     uint stored_length = Stored::row_length(width);
     uint first_row = head / (p.heads / p.kv_heads) * p.capacity;
     uint end = p.first_position + min(group_token + group_tokens, p.tokens);
-    uint row_length = p.heads * p.head_dim;
-    uint first_query = first_token * row_length + head * p.head_dim + first_block * 8;
-    float scale = rsqrt(float(p.head_dim));
+    uint row_length = p.heads * HEAD_DIM;
+    uint first_query = first_token * row_length + head * HEAD_DIM + first_block * 8;
+    float scale = rsqrt(float(HEAD_DIM));
 
     threadgroup float *scores = scratch + simdgroup * TOKENS * POSITIONS;
     threadgroup const float *other_scores = scratch + (simdgroup ^ 1) * TOKENS * POSITIONS;
@@ -599,7 +601,7 @@ template <typename Stored>
 #pragma unroll
                     for (uint k = 0; k < KEY_BLOCKS; k++) {
                         Block key;
-                        simdgroup_load(key, my_history + k * 8 * p.head_dim + b * 8, p.head_dim,
+                        simdgroup_load(key, my_history + k * 8 * HEAD_DIM + b * 8, HEAD_DIM,
                                        ulong2(0, 0), true);
                         simdgroup_multiply_accumulate(products[k], query[b], key, products[k]);
                     }
@@ -670,7 +672,7 @@ template <typename Stored>
 #pragma unroll
                 for (uint k = 0; k < KEY_BLOCKS; k++) {
                     Block value;
-                    simdgroup_load(value, my_history + k * 8 * p.head_dim + b * 8, p.head_dim);
+                    simdgroup_load(value, my_history + k * 8 * HEAD_DIM + b * 8, HEAD_DIM);
                     simdgroup_multiply_accumulate(sums[b], weight[k], value, sums[b]);
                 }
             }
