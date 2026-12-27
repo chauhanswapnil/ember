@@ -1,0 +1,7 @@
+# For recording reference output only. Ember itself needs no Python.
+numpy
+pyarrow
+safetensors==0.8.*
+tokenizers==0.23.*
+torch==2.16.*
+transformers==5.27.*
