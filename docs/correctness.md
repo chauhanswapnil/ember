@@ -100,6 +100,14 @@ keys and values, so that nothing has been magnified yet: attention agrees within
 0.00002 with every format. What 8 bits do to quality is measured with
 [perplexity](quantisation.md#the-8-bit-cache).
 
+Qwen3.5-0.8B passes all 11 prompts within the same limits (M4, `57e8703`):
+
+| Cache | Largest difference from Transformers | Limit |
+| --- | --- | --- |
+| 32-bit | 0.00037 | 0.0005 |
+| 16-bit | 0.020 | 0.05 |
+| 8-bit | 1.0 | 3.6 |
+
 ## Tokeniser
 
 Beyond the prompts, Ember agrees with the `tokenizers` library, using Qwen3's own
