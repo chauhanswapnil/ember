@@ -342,7 +342,7 @@ fn bad_input_is_an_error() {
 
 #[cfg(target_os = "macos")]
 mod metal {
-    use ember::backend::{Backend, CacheShape};
+    use ember::backend::{Backend, CacheShape, DeltaShape, DeltaWeights};
     use ember::cpu::Cpu;
     use ember::metal::Metal;
 
@@ -408,7 +408,16 @@ mod metal {
     fn attention_matches_the_cpu() {
         let gpu = Metal::new().unwrap();
         let (heads, limit) = (4, 512);
-        for (kv_heads, head_dim) in [(1, 64), (2, 128), (4, 32), (2, 40)] {
+        for (kv_heads, head_dim) in [
+            (1, 64),
+            (2, 128),
+            (4, 32),
+            (2, 40),
+            (1, 256),
+            (2, 256),
+            (4, 256),
+            (2, 200),
+        ] {
             let shape = CacheShape {
                 kv_heads,
                 head_dim,
@@ -479,6 +488,84 @@ mod metal {
                     assert!(difference <= 1e-4);
                 }
             }
+        }
+    }
+
+    /// In the sizes of Qwen3.5-0.8B and 4B, and a small one. Batches shorter than the
+    /// window of the convolution need tokens from more than one batch before.
+    #[test]
+    fn the_delta_rule_matches_the_cpu() {
+        let gpu = Metal::new().unwrap();
+        for (key_heads, key_dim, value_heads, value_dim) in
+            [(8, 128, 16, 128), (16, 128, 32, 128), (2, 12, 4, 20)]
+        {
+            let shape = DeltaShape {
+                key_heads,
+                key_dim,
+                value_heads,
+                value_dim,
+                window: 4,
+            };
+            let weights = || DeltaWeights {
+                shape,
+                convolution: noise(shape.mixed() * shape.window, 1),
+                decay_rate: noise(value_heads, 2).iter().map(|x| x.abs()).collect(),
+                decay_bias: noise(value_heads, 3),
+            };
+            let on_cpu = Cpu.delta_weights(weights()).unwrap();
+            let on_gpu = gpu.delta_weights(weights()).unwrap();
+            let mut cpu_state = Cpu.delta_state(shape).unwrap();
+            let mut gpu_state = gpu.delta_state(shape).unwrap();
+            for (batch, tokens) in [1, 2, 1, 7, 64, 3, 100, 1].into_iter().enumerate() {
+                let input = |cols, seed| noise(tokens * cols, seed + 10 * batch as u64);
+                let mixed = input(shape.mixed(), 4);
+                let [write, decay] = [5, 6].map(|seed| input(value_heads, seed));
+                let expected = Cpu
+                    .delta_rule(&mixed, &write, &decay, &on_cpu, &mut cpu_state)
+                    .unwrap();
+                let mixed = gpu.tensor(mixed, shape.mixed()).unwrap();
+                let [write, decay] = [write, decay].map(|x| gpu.tensor(x, value_heads).unwrap());
+                let actual = gpu
+                    .delta_rule(&mixed, &write, &decay, &on_gpu, &mut gpu_state)
+                    .unwrap();
+                let difference = difference(&gpu.read(&actual).unwrap(), &expected);
+                let largest = expected.iter().fold(0.0f32, |max, x| max.max(x.abs()));
+                println!("{value_heads}x{value_dim}, {tokens} tokens: {difference:e} of {largest}");
+                assert!(difference <= 1e-5 * largest.max(1.0));
+            }
+        }
+    }
+
+    /// The whole hybrid model, including going back to a checkpoint.
+    #[test]
+    fn a_hybrid_model_matches_the_cpu() {
+        for name in ["../tiny-hybrid", "../tiny-hybrid-4bit"] {
+            let cpu = Model::load(&fixture(name)).unwrap();
+            let gpu = Model::load_on(Metal::new().unwrap(), &fixture(name)).unwrap();
+            let tokens = tokens();
+            let mut cache = cpu.new_cache(tokens.len(), Precision::Full).unwrap();
+            let expected = cpu.forward(&tokens, &mut cache, Logits::All).unwrap();
+            let vocab_size = cpu.config().vocab_size;
+            for batch in [1, 2, 3, 7, 32, 33, 150] {
+                let mut cache = gpu.new_cache(tokens.len(), Precision::Full).unwrap();
+                let actual = gpu
+                    .forward_in_batches(&tokens, batch, &mut cache, Logits::All)
+                    .unwrap();
+                let difference = difference(&actual, &expected);
+                println!("{name}, batches of {batch}: {difference:e}");
+                assert!(difference <= HYBRID_TOLERANCE.reference);
+            }
+            let mut cache = gpu.new_cache(tokens.len(), Precision::Full).unwrap();
+            gpu.read_prompt(&tokens[..100], &mut cache).unwrap();
+            gpu.forward(&[7; 20], &mut cache, Logits::Last).unwrap();
+            let kept = cache.truncate(gpu.backend(), 100).unwrap();
+            assert!(kept > 0 && kept < 100);
+            let actual = gpu
+                .forward(&tokens[kept..], &mut cache, Logits::All)
+                .unwrap();
+            let difference = difference(&actual, &expected[kept * vocab_size..]);
+            println!("{name}, from a checkpoint at {kept}: {difference:e}");
+            assert!(difference <= HYBRID_TOLERANCE.reference);
         }
     }
 

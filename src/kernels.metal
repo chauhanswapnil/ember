@@ -270,6 +270,26 @@ WEIGHTS("affine_bf16", AffineWeights<Bf16>)
     out[i] = x[i] + y[i];
 }
 
+[[kernel]] void sigmoid_gate(device const float4 *x [[buffer(0)]],
+                             device const float4 *gate [[buffer(1)]],
+                             device float4 *out [[buffer(2)]],
+                             uint i [[thread_position_in_grid]]) {
+    out[i] = x[i] / (1 + exp(min(-gate[i], 80.0f)));
+}
+
+// Takes rows that alternate between `dim` values for one output and `dim` for the
+// other apart.
+[[kernel]] void split(constant uint &dim [[buffer(0)]],
+                      device const float4 *x [[buffer(1)]],
+                      device float4 *first [[buffer(2)]],
+                      device float4 *second [[buffer(3)]],
+                      uint i [[thread_position_in_grid]]) {
+    uint width = dim / 4;
+    uint from = i / width * width * 2 + i % width;
+    first[i] = x[from];
+    second[i] = x[from + width];
+}
+
 [[kernel]] void silu_gate(device const float4 *gate [[buffer(0)]],
                           device const float4 *up [[buffer(1)]],
                           device float4 *out [[buffer(2)]],
@@ -305,8 +325,14 @@ struct NormParams {
     }
 }
 
-// One SIMD-group per head: normalises it and rotates it in place.
-[[kernel]] void prepare_heads(constant NormParams &p [[buffer(0)]],
+struct HeadParams {
+    uint dim;
+    uint rotary_dim;
+    float eps;
+};
+
+// One SIMD-group per head: normalises it and rotates its first values, in place.
+[[kernel]] void prepare_heads(constant HeadParams &p [[buffer(0)]],
                               device float4 *x [[buffer(1)]],
                               device const float4 *weight [[buffer(2)]],
                               device const float4 *rotation [[buffer(3)]],
@@ -316,20 +342,24 @@ struct NormParams {
     uint head = position.x, token = position.y;
     uint half_width = p.dim / 8;
     x += (token * grid.x + head) * half_width * 2;
-    rotation += token * half_width * 2;
+    uint half_rotated = p.rotary_dim / 8;
+    rotation += token * half_rotated * 2;
     float sum = 0;
     for (uint i = lane; i < half_width; i += LANES) {
         sum += dot(x[i], x[i]) + dot(x[i + half_width], x[i + half_width]);
     }
     float scale = rsqrt(simd_sum(sum) / float(p.dim) + p.eps);
-    for (uint i = lane; i < half_width; i += LANES) {
+    for (uint i = 2 * half_rotated + lane; i < 2 * half_width; i += LANES) {
+        x[i] = x[i] * scale * weight[i];
+    }
+    for (uint i = lane; i < half_rotated; i += LANES) {
         float4 a = x[i] * scale * weight[i];
-        float4 b = x[i + half_width] * scale * weight[i + half_width];
+        float4 b = x[i + half_rotated] * scale * weight[i + half_rotated];
         // Pairs of a cosine and a sine.
         float4 low = rotation[2 * i], high = rotation[2 * i + 1];
         float4 cosine = float4(low.xz, high.xz), sine = float4(low.yw, high.yw);
         x[i] = a * cosine - b * sine;
-        x[i + half_width] = b * cosine + a * sine;
+        x[i + half_rotated] = b * cosine + a * sine;
     }
 }
 
@@ -397,13 +427,13 @@ template <typename Number>
 
 // Writes a row of `Bytes`.
 static void store_bytes(device const float4 *from, device char4 *to, uint width, uint lane) {
-    // Up to 128 values per head, so that each lane has at most 4. The host checks this.
-    bool used = lane < width;
-    float4 values = used ? from[lane] : float4(0);
-    float4 sizes = abs(values);
+    float4 sizes = 0;
+    for (uint i = lane; i < width; i += LANES) {
+        sizes = max(sizes, abs(from[i]));
+    }
     float scale = simd_max(max(max(sizes.x, sizes.y), max(sizes.z, sizes.w))) / 127;
-    if (used) {
-        to[lane] = scale > 0 ? char4(clamp(rint(values / scale), -127.0f, 127.0f)) : char4(0);
+    for (uint i = lane; i < width; i += LANES) {
+        to[i] = scale > 0 ? char4(clamp(rint(from[i] / scale), -127.0f, 127.0f)) : char4(0);
     }
     if (lane == 0) {
         to[width] = as_type<char4>(scale);
@@ -430,7 +460,10 @@ static void store_bytes(device const float4 *from, device char4 *to, uint width,
 // each key and value is read from memory once for all of them. Its SIMD-groups take
 // turns at the positions. Each keeps a softmax going over the scores it has seen:
 // when a higher score turns up, everything so far is scaled down to match.
-template <typename Stored>
+//
+// Each lane has `PARTS` times 4 values of a head: 1 for heads of up to 128 values, and 2
+// for up to 256.
+template <typename Stored, uint PARTS>
 [[kernel]] void attend_one(constant AttentionParams &p [[buffer(0)]],
                            device const float4 *queries [[buffer(1)]],
                            device const typename Stored::Element *keys [[buffer(2)]],
@@ -442,44 +475,60 @@ template <typename Stored>
                            uint simdgroup [[simdgroup_index_in_threadgroup]],
                            uint simdgroups [[simdgroups_per_threadgroup]],
                            uint lane [[thread_index_in_simdgroup]]) {
-    // Up to 4 heads that share, and up to 128 values per head, so that each lane
-    // has at most 4. The host checks this.
+    // Up to 4 heads that share. The host checks this.
     constexpr uint SHARING = 4;
     uint heads = p.heads / p.kv_heads;
     uint width = p.head_dim / 4;
-    bool used = lane < width;
     uint row_length = Stored::row_length(width);
     uint start = kv_head * p.capacity * row_length;
-    uint first_head = kv_head * heads * width + lane;
+    uint first_head = kv_head * heads * width;
     float scale = rsqrt(float(p.head_dim));
 
-    float4 query[SHARING], sums[SHARING];
-    for (uint h = 0; h < SHARING; h++) {
-        query[h] = used && h < heads ? queries[first_head + h * width] * scale : float4(0);
-        sums[h] = 0;
+    uint at[PARTS];
+    bool used[PARTS];
+    float4 query[PARTS][SHARING], sums[PARTS][SHARING];
+#pragma unroll
+    for (uint i = 0; i < PARTS; i++) {
+        at[i] = lane + i * LANES;
+        used[i] = at[i] < width;
+#pragma unroll
+        for (uint h = 0; h < SHARING; h++) {
+            bool exists = used[i] && h < heads;
+            query[i][h] = exists ? queries[first_head + at[i] + h * width] * scale : float4(0);
+            sums[i][h] = 0;
+        }
     }
     // One value for each head.
     float4 highest = LOWEST, total = 0;
     for (uint position = simdgroup; position <= p.first_position; position += simdgroups) {
         uint row = start + position * row_length;
-        float4 key = used ? float4(keys[row + lane]) : float4(0);
-        float4 score = simd_sum(
-            float4(dot(query[0], key), dot(query[1], key), dot(query[2], key), dot(query[3], key)));
-        score *= Stored::scale(keys + row, width);
+        float4 score = 0;
+#pragma unroll
+        for (uint i = 0; i < PARTS; i++) {
+            float4 key = used[i] ? float4(keys[row + at[i]]) : float4(0);
+            score += float4(dot(query[i][0], key), dot(query[i][1], key), dot(query[i][2], key),
+                            dot(query[i][3], key));
+        }
+        score = simd_sum(score) * Stored::scale(keys + row, width);
         float4 higher = max(highest, score);
         float4 rescale = exp(highest - higher), weight = exp(score - higher);
         highest = higher;
         total = total * rescale + weight;
-        float4 value = used ? float4(values[row + lane]) : float4(0);
-        value *= Stored::scale(values + row, width);
-        for (uint h = 0; h < heads; h++) {
-            sums[h] = sums[h] * rescale[h] + weight[h] * value;
+        float value_scale = Stored::scale(values + row, width);
+#pragma unroll
+        for (uint i = 0; i < PARTS; i++) {
+            float4 value = used[i] ? float4(values[row + at[i]]) : float4(0);
+            value *= value_scale;
+            for (uint h = 0; h < heads; h++) {
+                sums[i][h] = sums[i][h] * rescale[h] + weight[h] * value;
+            }
         }
     }
 
-    if (used) {
-        for (uint h = 0; h < heads; h++) {
-            partial[(simdgroup * heads + h) * width + lane] = sums[h];
+#pragma unroll
+    for (uint i = 0; i < PARTS; i++) {
+        for (uint h = 0; used[i] && h < heads; h++) {
+            partial[(simdgroup * heads + h) * width + at[i]] = sums[i][h];
         }
     }
     if (lane == 0) {
@@ -487,7 +536,7 @@ template <typename Stored>
         totals[simdgroup * 2 + 1] = total;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (simdgroup != 0 || !used) {
+    if (simdgroup != 0) {
         return;
     }
     highest = LOWEST;
@@ -495,18 +544,19 @@ template <typename Stored>
         highest = max(highest, totals[s * 2]);
     }
     total = 0;
-    for (uint h = 0; h < heads; h++) {
-        sums[h] = 0;
-    }
     for (uint s = 0; s < simdgroups; s++) {
-        float4 rescale = exp(totals[s * 2] - highest);
-        total += totals[s * 2 + 1] * rescale;
-        for (uint h = 0; h < heads; h++) {
-            sums[h] += partial[(s * heads + h) * width + lane] * rescale[h];
-        }
+        total += totals[s * 2 + 1] * exp(totals[s * 2] - highest);
     }
-    for (uint h = 0; h < heads; h++) {
-        out[first_head + h * width] = sums[h] / total[h];
+#pragma unroll
+    for (uint i = 0; i < PARTS; i++) {
+        for (uint h = 0; used[i] && h < heads; h++) {
+            float4 sum = 0;
+            for (uint s = 0; s < simdgroups; s++) {
+                float rescale = exp(totals[s * 2][h] - highest[h]);
+                sum += partial[(s * heads + h) * width + at[i]] * rescale;
+            }
+            out[first_head + at[i] + h * width] = sum / total[h];
+        }
     }
 }
 
@@ -519,11 +569,12 @@ constant uint HEAD_DIM [[function_constant(0)]];
 // costs a float neither range nor precision.
 constant float HEADROOM = 16;
 
-// Many tokens. A threadgroup computes one head, and each pair of its SIMD-groups 8
-// tokens of that: one takes the first half of every query, key and value, and the
-// other the rest. Each then adds up the two halves of the scores for 4 of the tokens,
-// and takes those through the softmax for both. It runs over 32 positions at a time,
-// like the one in `attend_one`.
+// Many tokens. A threadgroup computes one head, and each team of its SIMD-groups 8
+// tokens of that. The members of a team divide every query, key and value between them,
+// at most 64 numbers each, so heads of up to 128 values need a team of 2, and up to 256
+// a team of 4. Then they divide the tokens: each adds up the team's parts of the scores
+// for some, and takes those through the softmax for all. It runs over 32 positions at a
+// time, like the one in `attend_one`.
 //
 // Registers are what limits this kernel. If it needs more than there are, or indexes an
 // array in them by a number that is only known when it runs, the GPU keeps a stack for
@@ -533,7 +584,7 @@ constant float HEADROOM = 16;
 //
 // Keys and values stay in the type that holds them exactly, which is `half` for the
 // 16-bit and the 8-bit cache. Queries, scores and sums are 32-bit.
-template <typename Stored>
+template <typename Stored, uint TEAM>
 [[kernel]] void attend_batch(constant AttentionParams &p [[buffer(0)]],
                              device const float *queries [[buffer(1)]],
                              device const typename Stored::Element *keys [[buffer(2)]],
@@ -549,19 +600,20 @@ template <typename Stored>
     typedef typename Stored::Number Number;
     typedef simdgroup_matrix<Number, 8, 8> Block;
     constexpr uint POSITIONS = 32, TOKENS = 8, KEY_BLOCKS = POSITIONS / 8;
-    constexpr uint OWN = TOKENS / 2;
-    // Up to 128 values per head, so 64 for each half. The host checks this.
+    constexpr uint OWN = TOKENS / TEAM;
+    // Of 8 numbers, for each member of the team. The host checks the head size.
     constexpr uint BLOCKS = 8;
     uint threads = simdgroups * LANES;
-    uint group_tokens = simdgroups / 2 * TOKENS;
+    uint team = simdgroup / TEAM, member = simdgroup % TEAM;
+    uint group_tokens = simdgroups / TEAM * TOKENS;
     uint head = threadgroup_index.x;
     uint group_token = threadgroup_index.y * group_tokens;
-    uint first_token = group_token + simdgroup / 2 * TOKENS;
+    uint first_token = group_token + team * TOKENS;
     bool has_tokens = first_token < p.tokens;
 
-    uint all_blocks = HEAD_DIM / 8, first_half = (all_blocks + 1) / 2;
-    uint first_block = simdgroup % 2 * first_half;
-    uint blocks = simdgroup % 2 == 0 ? first_half : all_blocks - first_half;
+    uint all_blocks = HEAD_DIM / 8, share = (all_blocks + TEAM - 1) / TEAM;
+    uint first_block = member * share;
+    uint blocks = min(share, all_blocks - first_block);
 
     uint width = HEAD_DIM / 4;
     uint stored_length = Stored::row_length(width);
@@ -571,13 +623,13 @@ template <typename Stored>
     uint first_query = first_token * row_length + head * HEAD_DIM + first_block * 8;
     float scale = rsqrt(float(HEAD_DIM));
 
-    // Each SIMD-group's halves of the scores. The weights of a pair then replace those
-    // of its first. After them comes a diagonal matrix that scales the pair's sums.
-    threadgroup float *halves = scratch + simdgroup * TOKENS * POSITIONS;
-    threadgroup float *weights = scratch + simdgroup / 2 * 2 * TOKENS * POSITIONS;
-    threadgroup const float *other_halves = weights + TOKENS * POSITIONS;
-    threadgroup float *factors = scratch + (simdgroups * POSITIONS + simdgroup / 2 * 8) * TOKENS;
-    uint first_own = simdgroup % 2 * OWN;
+    // Each SIMD-group's part of the scores. The weights of a team then replace those
+    // of its first. After them comes a diagonal matrix that scales the team's sums.
+    constexpr uint PART = TOKENS * POSITIONS;
+    threadgroup float *part = scratch + simdgroup * PART;
+    threadgroup float *weights = scratch + team * TEAM * PART;
+    threadgroup float *factors = scratch + (simdgroups * POSITIONS + team * 8) * TOKENS;
+    uint first_own = member * OWN;
     threadgroup vec<Number, 4> *copy = (threadgroup vec<Number, 4> *)history;
     threadgroup const Number *my_history = history + first_block * 8;
 
@@ -586,7 +638,7 @@ template <typename Stored>
     for (uint b = 0; b < BLOCKS; b++) {
         sums[b] = make_filled_simdgroup_matrix<float, 8>(0.0f);
     }
-    // For 4 of the tokens, the score that has a weight of 1, and the sum of all weights.
+    // For its own tokens, the score that has a weight of 1, and the sum of all weights.
     float base[OWN], totals[OWN];
 #pragma unroll
     for (uint t = 0; t < OWN; t++) {
@@ -629,7 +681,7 @@ template <typename Stored>
             }
 #pragma unroll
             for (uint k = 0; k < KEY_BLOCKS; k++) {
-                simdgroup_store(products[k], halves + k * 8, POSITIONS);
+                simdgroup_store(products[k], part + k * 8, POSITIONS);
             }
         }
 
@@ -647,7 +699,12 @@ template <typename Stored>
                 uint token = first_token + first_own + t;
                 uint i = (first_own + t) * POSITIONS + lane;
                 bool visible = position + lane <= p.first_position + token && token < p.tokens;
-                float score = visible ? (weights[i] + other_halves[i]) * key_scale : LOWEST;
+                float product = weights[i];
+#pragma unroll
+                for (uint m = 1; m < TEAM; m++) {
+                    product += weights[i + m * PART];
+                }
+                float score = visible ? product * key_scale : LOWEST;
                 float highest = simd_max(score);
                 float factor = 1;
                 if (highest > base[t] + HEADROOM) {
@@ -720,17 +777,153 @@ template <typename Stored>
     }
 }
 
-#define ATTEND(name, type)                                                                         \
-    template [[host_name("attend_one_" name)]] [[kernel]] decltype(attend_one<type>)               \
-        attend_one<type>;                                                                          \
-    template [[host_name("attend_batch_" name)]] [[kernel]] decltype(attend_batch<type>)           \
-        attend_batch<type>;
+#define ATTEND(name, type, parts)                                                                  \
+    template [[host_name("attend_one_" name)]] [[kernel]] decltype(attend_one<type, parts>)        \
+        attend_one<type, parts>;                                                                   \
+    template [[host_name("attend_batch_" name)]] [[kernel]] decltype(attend_batch<type, 2 * parts>) \
+        attend_batch<type, 2 * parts>;
 
-ATTEND("half", Floats<half>)
-ATTEND("float", Floats<float>)
-ATTEND("byte", Bytes)
+ATTEND("half", Floats<half>, 1)
+ATTEND("float", Floats<float>, 1)
+ATTEND("byte", Bytes, 1)
+ATTEND("half_wide", Floats<half>, 2)
+ATTEND("float_wide", Floats<float>, 2)
+ATTEND("byte_wide", Bytes, 2)
 
 template [[host_name("store_cache_half")]] [[kernel]] decltype(store_cache<half4>)
     store_cache<half4>;
 template [[host_name("store_cache_float")]] [[kernel]] decltype(store_cache<float4>)
     store_cache<float4>;
+
+// ---- Recurrent layers ----
+//
+// `Backend::delta_rule`, in the order in which these kernels run. A token's queries,
+// keys and values follow each other in a row of `mixed`.
+
+struct DeltaParams {
+    uint key_heads;
+    uint key_dim;
+    uint value_heads;
+    uint value_dim;
+    uint window;
+    uint tokens;
+};
+
+static uint mixed_width(constant DeltaParams &p) {
+    return (2 * p.key_heads * p.key_dim + p.value_heads * p.value_dim) / 4;
+}
+
+// Blends each number with those of the tokens before, then applies SiLU. `history` has
+// the tokens before the first.
+[[kernel]] void delta_convolve(constant DeltaParams &p [[buffer(0)]],
+                               device const float4 *mixed [[buffer(1)]],
+                               device const float4 *history [[buffer(2)]],
+                               device const float *weights [[buffer(3)]],
+                               device float4 *out [[buffer(4)]],
+                               uint2 position [[thread_position_in_grid]]) {
+    uint i = position.x, token = position.y;
+    uint width = mixed_width(p), before = p.window - 1;
+    float4 sum = 0;
+    for (uint w = 0; w < p.window; w++) {
+        uint row = token + w;
+        float4 x = row < before ? history[row * width + i] : mixed[(row - before) * width + i];
+        device const float *weight = weights + i * 4 * p.window + w;
+        sum += x * float4(weight[0], weight[p.window], weight[2 * p.window], weight[3 * p.window]);
+    }
+    out[token * width + i] = sum / (1 + exp(min(-sum, 80.0f)));
+}
+
+// Moves `history` on to the last tokens. Each row comes from a later one, so a thread
+// that goes through them in order can do it in place.
+[[kernel]] void delta_history(constant DeltaParams &p [[buffer(0)]],
+                              device const float4 *mixed [[buffer(1)]],
+                              device float4 *history [[buffer(2)]],
+                              uint i [[thread_position_in_grid]]) {
+    uint width = mixed_width(p), before = p.window - 1;
+    for (uint to = 0; to < before; to++) {
+        uint row = to + p.tokens;
+        history[to * width + i] =
+            row < before ? history[row * width + i] : mixed[(row - before) * width + i];
+    }
+}
+
+// Scales queries and keys to a length of 1, and queries also as attention does. One
+// SIMD-group for each.
+[[kernel]] void delta_normalise(constant DeltaParams &p [[buffer(0)]],
+                                device float4 *mixed [[buffer(1)]],
+                                uint2 position [[threadgroup_position_in_grid]],
+                                uint lane [[thread_index_in_simdgroup]]) {
+    uint width = p.key_dim / 4;
+    device float4 *x = mixed + position.y * mixed_width(p) + position.x * width;
+    float sum = 0;
+    for (uint i = lane; i < width; i += LANES) {
+        sum += dot(x[i], x[i]);
+    }
+    float scale = rsqrt(simd_sum(sum) + 1e-6f);
+    if (position.x < p.key_heads) {
+        scale *= rsqrt(float(p.key_dim));
+    }
+    for (uint i = lane; i < width; i += LANES) {
+        x[i] *= scale;
+    }
+}
+
+// For each token and value head, how much of a correction to write and how much of the
+// memory to keep.
+[[kernel]] void delta_factors(constant DeltaParams &p [[buffer(0)]],
+                              device const float *write [[buffer(1)]],
+                              device const float *decay [[buffer(2)]],
+                              device const float2 *weights [[buffer(3)]],
+                              device float2 *out [[buffer(4)]],
+                              uint2 position [[thread_position_in_grid]]) {
+    uint head = position.x, i = position.y * p.value_heads + head;
+    float rate = weights[head].x, x = decay[i] + weights[head].y;
+    float softplus = max(x, 0.0f) + log(1 + exp(-abs(x)));
+    out[i] = float2(1 / (1 + exp(min(-write[i], 80.0f))), exp(-rate * softplus));
+}
+
+// The recurrence. Every column of a head's memory, which is one number of the values for
+// all numbers of the key, goes its own way. So a SIMD-group takes one column and keeps it
+// in registers for the whole batch: the memory is [value_head][value_dim][key_dim] here.
+[[kernel]] void delta_rule(constant DeltaParams &p [[buffer(0)]],
+                           device const float *mixed [[buffer(1)]],
+                           device const float2 *factors [[buffer(2)]],
+                           device float4 *memory [[buffer(3)]],
+                           device float *out [[buffer(4)]],
+                           uint2 threadgroup_index [[threadgroup_position_in_grid]],
+                           uint simdgroup [[simdgroup_index_in_threadgroup]],
+                           uint simdgroups [[simdgroups_per_threadgroup]],
+                           uint lane [[thread_index_in_simdgroup]]) {
+    uint column = threadgroup_index.x * simdgroups + simdgroup, head = threadgroup_index.y;
+    if (column >= p.value_dim) {
+        return;
+    }
+    // Up to 128 numbers in a key, so that each lane has at most 4. The host checks this.
+    uint width = p.key_dim / 4;
+    bool used = lane < width;
+    uint keys = p.key_heads * p.key_dim;
+    uint first = head / (p.value_heads / p.key_heads) * p.key_dim;
+    uint row_length = mixed_width(p) * 4;
+    uint value = head * p.value_dim + column;
+    device float4 *stored = memory + value * width + lane;
+    device const float4 *query = (device const float4 *)(mixed + first) + lane;
+    device const float4 *key = (device const float4 *)(mixed + keys + first) + lane;
+
+    float4 state = used ? *stored : float4(0);
+    for (uint token = 0; token < p.tokens; token++) {
+        float2 factor = factors[token * p.value_heads + head];
+        uint row = token * row_length / 4;
+        float4 k = used ? key[row] : float4(0), q = used ? query[row] : float4(0);
+        state *= factor.y;
+        float held = simd_sum(dot(state, k));
+        float change = (mixed[token * row_length + 2 * keys + value] - held) * factor.x;
+        state += k * change;
+        float read = simd_sum(dot(state, q));
+        if (lane == 0) {
+            out[token * p.value_heads * p.value_dim + value] = read;
+        }
+    }
+    if (used) {
+        *stored = state;
+    }
+}
