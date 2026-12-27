@@ -16,6 +16,22 @@ the plain ("eager") attention code. The prompts are in
 [scripts/prompts.json](../scripts/prompts.json) and cover prose, code, seven
 languages, awkward Unicode and white space, and the chat and tool-call formats.
 
+## Qwen3.5
+
+The second family mixes recurrent layers with attention. On Qwen3.5-0.8B, whose design is
+the same as that of the 4B model, the CPU engine passes the same checks with the same
+tolerance (2026-12-27, x86-64 Linux):
+
+| Check | Result |
+| --- | --- |
+| Token ids, 11 prompts | identical |
+| Logits at all prompt positions, whole vocabulary | within 0.00025 |
+| Greedy output, 256 tokens for each of 11 prompts | identical, no near-ties |
+| Reference's top two logits at each greedy step | within 0.00005 |
+| KV cache on and off | equal bit for bit |
+
+Transformers' own 32-bit logits are up to 0.00022 away from its 64-bit ones here.
+
 ## Tolerance
 
 Two correct 32-bit implementations differ, because they round in a different
@@ -92,6 +108,11 @@ scripts, symbols, white space and special tokens. The one known difference is in
 where text is split around characters added after Unicode 15.1, which the library
 does not know. It changed no token ids in that test.
 
+With Qwen3.5's vocabulary, 38 of 209,878 such texts gave other ids. In 37, a combining
+mark that newer versions of Unicode added comes after another mark: Ember puts the two in
+the order that Unicode asks for, and the library, whose tables are older, doesn't. The
+last has a character that is newer than the library's tables, and is split around it.
+
 ## Repeat it
 
 ```sh
@@ -99,6 +120,9 @@ scripts/download_model.sh
 cargo build --release
 target/release/ember verify --model models/Qwen3-0.6B --reference tests/fixtures/Qwen3-0.6B
 ```
+
+For Qwen3.5, use `scripts/download_hybrid.sh`, `models/Qwen3.5-0.8B` and
+`tests/fixtures/Qwen3.5-0.8B`.
 
 The committed reference holds every 512th logit, to keep it small. The table above
 comes from a full one, which takes about 10 minutes and 300 MB to record:

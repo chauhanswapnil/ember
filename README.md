@@ -4,8 +4,8 @@ Ember is an LLM inference engine for devices with little memory, written from
 scratch in Rust. It starts with Apple Silicon, with a memory budget set
 by machines with 8 GB.
 
-It is at an early stage. Today it runs Qwen3 models on the CPU and on
-[Metal](docs/metal.md), at full precision or with [4-bit
+It is at an early stage. Today it runs Qwen3 and Qwen3.5 models on the CPU and
+Qwen3 on [Metal](docs/metal.md), at full precision or with [4-bit
 weights](docs/quantisation.md), and [matches Hugging Face
 Transformers](docs/correctness.md). [A long agent session](docs/session.md) shows
 where time and memory go and what comes next.
@@ -35,7 +35,7 @@ and peak memory.
 
 | File | Holds |
 | --- | --- |
-| `src/model.rs` | Qwen3: what to compute |
+| `src/model.rs`, `src/delta_net.rs` | Qwen3 and Qwen3.5: what to compute; the recurrent layers |
 | `src/backend.rs` | what a model needs from the hardware |
 | `src/cpu.rs`, `src/ops.rs`, `src/simd.rs` | the CPU backend and its kernels |
 | `src/metal.rs`, `src/kernels.metal` | the Metal backend and its kernels |
