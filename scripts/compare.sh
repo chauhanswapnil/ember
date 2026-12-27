@@ -45,15 +45,26 @@ if [ ! -x "$engines/mlx/bin/python" ]; then
     "$uv" pip install --quiet --python "$engines/mlx/bin/python" mlx==0.33.0 mlx-lm==0.32.2
 fi
 
-# Runs a command and prints its peak memory after its output. The footprint leaves
-# out pages of a mapped model file; the resident size counts them.
+clang -O2 -dynamiclib scripts/memory_probe.c -o "$engines/probe.dylib"
+
+# Runs a command and prints its peak footprint after its output.
 measure() {
     /usr/bin/time -l "$@" 2>"$engines/time.txt" || { cat "$engines/time.txt"; exit 1; }
-    awk '/maximum resident/ {printf "peak resident %.0f MB, ", $1/1e6}
-         /peak memory footprint/ {printf "peak footprint %.0f MB\n", $1/1e6}' "$engines/time.txt"
+    awk '/peak memory footprint/ {printf "peak footprint %.0f MB\n", $1/1e6}' "$engines/time.txt"
+}
+
+# Runs a command again and prints all the memory it took. The footprint leaves out
+# the mapped weights and what only the GPU has used, which differs by engine.
+all_memory() {
+    rm -f "$engines/probe.txt"
+    PROBE_OUT="$engines/probe.txt" DYLD_INSERT_LIBRARIES="$engines/probe.dylib" \
+        "$@" >"$engines/probed.txt" 2>&1 || { cat "$engines/probed.txt"; exit 1; }
+    cat "$engines/probe.txt"
 }
 
 echo "machine   $(sysctl -n machdep.cpu.brand_string), $(($(sysctl -n hw.memsize) >> 30)) GB, macOS $(sw_vers -productVersion)"
+echo "power     $(pmset -g batt | tr '\n\t' '  ')"
+echo "load     $(uptime | sed 's/.*load averages*://')"
 echo "ember $(git describe --always --dirty), llama.cpp b13710, mlx 0.33.0, mlx-lm 0.32.2"
 new=128
 for prompt in 512 3968; do
@@ -62,12 +73,15 @@ for prompt in 512 3968; do
     echo
     echo "--- Ember"
     measure "$ember" bench --model "$model" --backend metal --prompt-tokens $prompt --new-tokens $new
+    all_memory "$ember" bench --model "$model" --backend metal --prompt-tokens $prompt --new-tokens $new --runs 2
     echo "--- MLX, on Ember's weights"
     measure "$engines/mlx/bin/python" -m mlx_lm.benchmark --model "$model" -p $prompt -g $new
+    all_memory "$engines/mlx/bin/python" -m mlx_lm.benchmark --model "$model" -p $prompt -g $new -n 2
     for weights in Q4_0 Q4_K_M; do
         echo "--- llama.cpp $weights"
         # Two tests, because generation has to start after a prompt.
         "$llama_bench" -m "$engines/$weights.gguf" -ngl 99 -fa on -p $prompt -n 0 -o md 2>/dev/null | tail -n +3 | head -1
         measure "$llama_bench" -m "$engines/$weights.gguf" -ngl 99 -fa on -p 0 -n $new -d $prompt -o md | sed -n '3p;$p'
+        all_memory "$llama_bench" -m "$engines/$weights.gguf" -ngl 99 -fa on -p 0 -n $new -d $prompt -r 2
     done
 done
