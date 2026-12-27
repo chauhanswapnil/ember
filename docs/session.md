@@ -103,9 +103,33 @@ larger than that between the two 16-bit runs. `ember bench` with 3,968 + 128 tok
 agrees: 1.6% slower on the prompt and 4.3% on generation. What it costs in quality is in
 [quantisation.md](quantisation.md#the-8-bit-cache).
 
-By calculation, Qwen3-4B would need 2.6 GB of cache for this whole session instead of
-5.1 GB, next to 2.3 GB of weights. That has not been run, nor has anything on an 8 GB
-machine.
+## The whole session, Qwen3-4B
+
+Commit `5b1f68a`, 2026-12-27, with the usual apps open and 2.7 GB of swap in use before
+the first run. **It needs the 8-bit cache to stay within 8 GB.**
+
+| Qwen3-4B, 32 turns | 16-bit cache | 8-bit cache |
+| --- | --- | --- |
+| All memory, `scripts/memory_probe.c` | 7.7 to 8.6 GB | 5.3 GB |
+| Peak footprint, end | 5,427 MB | 2,981 and 3,032 MB |
+| Mapped weights, on top | 2,263 MB | 2,263 MB |
+| Reading, turns 1 to 30 | 340 s | 350 and 342 s |
+| Writing, turns 1 to 30 | 279 s | 287 and 284 s |
+
+- **The 16-bit figure is a range** because the probe adds compressed and swapped memory
+  to what is resident, and can count a page twice. It found 912 MB outside the footprint
+  while swap grew by 911 MB.
+- **Times stop at turn 30** because the timed 16-bit run was stopped in turn 31, when it
+  had added more than 1 GB of swap. The run with the probe finished. One 8-bit run
+  started on mains power and the others were on battery, so a difference of 1 to 3%
+  proves nothing.
+- **Replies slow down** from 36 tokens/s in turn 1 to 8.5 in turn 32. With 8 bits,
+  attention takes 63% of the GPU's time and matrix multiplication 35%.
+- **Accuracy.** With 8 bits, perplexity over one window of 34,000 tokens is 3.88. The
+  same window with 16 bits ran into the swap limit too, so what 8 bits cost at this length
+  is unknown. At 16,384 tokens it is [0.66%](quantisation.md#the-8-bit-cache).
+
+Nothing has been run on a machine with 8 GB.
 
 ## The same session with faster prompt attention
 
