@@ -9,7 +9,7 @@ llama.cpp and MLX in all four speed measurements, and takes the least memory.
 M4 MacBook Pro, 16 GB, macOS 27.3, 2026-12-27, commit `3f7eff2`, on mains power with
 a load of 1.3 to 2.0. Qwen3-0.6B in 4-bit with a 16-bit cache, llama.cpp b13710, MLX
 0.33.0 with mlx-lm 0.32.2. MLX runs Ember's own weights file. `scripts/compare.sh`
-repeats it. M1 figures are missing: that machine is in use for other work.
+repeats it. No other Apple Silicon has been measured.
 
 | Tokens/s | Prompt, 512 | Generation after 512 | Prompt, 3,968 | Generation after 3,968 |
 | --- | --- | --- | --- | --- |

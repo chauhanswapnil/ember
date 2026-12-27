@@ -12,8 +12,8 @@ scripts/sessions.sh
 ```
 
 All figures are from the M4 MacBook Pro with 16 GB, on Metal, with 4-bit weights and,
-unless it says otherwise, a 16-bit cache. M1 figures are missing: that machine is in use for
-other work.
+unless it says otherwise, a 16-bit cache. No other Apple Silicon has
+been measured.
 
 ## The whole session, Qwen3-0.6B
 
