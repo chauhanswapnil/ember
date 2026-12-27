@@ -378,9 +378,13 @@ impl Work {
     /// Waits until the GPU has done everything, and returns how long it took.
     fn finish(&mut self) -> Result<f64> {
         self.submit();
+        // Even if one fails, the others must not outlive this call: they may still
+        // be reading buffers or weights.
+        for commands in &self.running {
+            commands.waitUntilCompleted();
+        }
         let mut seconds = 0.0;
         for commands in self.running.drain(..) {
-            commands.waitUntilCompleted();
             if commands.status() != MTLCommandBufferStatus::Completed {
                 match commands.error() {
                     Some(error) => bail!("the GPU failed: {error}"),

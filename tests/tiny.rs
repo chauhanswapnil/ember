@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use ember::backend::Precision;
 use ember::model::{Logits, Model};
+use ember::session::Replay;
 use ember::tokenizer::Tokenizer;
 use ember::verify::{Reference, Tolerance};
 
@@ -145,6 +146,22 @@ fn a_truncated_cache_can_be_continued() {
         .forward(&tokens[40..], &mut cache, Logits::Last)
         .unwrap();
     assert_eq!(actual, expected);
+}
+
+/// A prompt that does not fit must not leave the replay thinking that it is cached.
+#[test]
+fn a_replay_recovers_from_a_failed_prompt() {
+    let model = model();
+    let tokenizer = Tokenizer::load(&fixture("tokenizer.json")).unwrap();
+    let new_replay = || Replay::new(&model, &tokenizer, 40, Precision::Full).unwrap();
+    let after = |replay: &mut Replay<_>| {
+        let stats = replay.prompt("1 2 3 4 5 6 7").unwrap();
+        (stats.reused, replay.context(), replay.logits().to_vec())
+    };
+    let mut replay = new_replay();
+    replay.prompt("1 2 3 4 5 6 7 8 9").unwrap();
+    assert!(replay.prompt(&"0".repeat(100)).is_err());
+    assert_eq!(after(&mut replay), after(&mut new_replay()));
 }
 
 #[test]
