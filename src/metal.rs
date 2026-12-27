@@ -12,7 +12,8 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use memmap2::Mmap;
+use block2::RcBlock;
+use memmap2::{Mmap, MmapMut, MmapRaw};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
@@ -140,9 +141,17 @@ pub struct Vector {
 
 pub struct LayerCache {
     shape: CacheShape,
-    keys: Buffer,
-    values: Buffer,
+    keys: Growing,
+    values: Growing,
     precision: Precision,
+}
+
+/// A buffer that can be extended without moving. It covers the start of memory
+/// that is reserved for the cache's limit, whose later pages take no space until
+/// they are used.
+struct Growing {
+    memory: Arc<MmapRaw>,
+    buffer: Buffer,
 }
 
 // These mirror the structs of the same names in `kernels.metal`.
@@ -250,6 +259,40 @@ impl Metal {
             .ok_or_else(|| Error::new(format!("cannot allocate {bytes} bytes for the GPU")))
     }
 
+    /// A buffer of `bytes` with addresses reserved up to `most` bytes.
+    fn growing(&self, bytes: usize, most: usize) -> Result<Growing> {
+        let memory = MmapMut::map_anon(most.next_multiple_of(page_size()))
+            .map_err(|e| Error::new(format!("cannot reserve addresses for the cache: {e}")))?;
+        let memory = Arc::new(MmapRaw::from(memory));
+        let buffer = self.cover(&memory, bytes)?;
+        Ok(Growing { memory, buffer })
+    }
+
+    /// A buffer over at least the first `bytes` of `memory`, which it keeps alive.
+    fn cover(&self, memory: &Arc<MmapRaw>, bytes: usize) -> Result<Buffer> {
+        let bytes = bytes.next_multiple_of(page_size());
+        assert!(bytes <= memory.len());
+        let start = NonNull::new(memory.as_mut_ptr()).expect("a mapping is never at address 0");
+        let owner = memory.clone();
+        let release = RcBlock::new(move |_: NonNull<c_void>, _: usize| {
+            // Metal frees this block, and `owner` with it, once it has called it.
+            let _ = &owner;
+        });
+        // SAFETY: the range starts at a page boundary, is a whole number of pages
+        // inside the mapping, and stays mapped for as long as the buffer exists.
+        let buffer = unsafe {
+            self.device
+                .newBufferWithBytesNoCopy_length_options_deallocator(
+                    start.cast(),
+                    bytes,
+                    MTLResourceOptions::StorageModeShared,
+                    Some(&release),
+                )
+        };
+        buffer
+            .ok_or_else(|| Error::new(format!("cannot share {bytes} bytes of cache with the GPU")))
+    }
+
     fn buffer_with(&self, values: &[f32]) -> Result<Buffer> {
         let buffer = self.new_buffer(size_of_val(values))?;
         write(&buffer, values);
@@ -283,8 +326,6 @@ impl Metal {
         if let Some((_, buffer)) = files.iter().find(|(f, _)| Arc::ptr_eq(f, file)) {
             return Ok((buffer.clone(), offset));
         }
-        // SAFETY: sysconf only reads a constant.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
         let start = NonNull::from(&file[..]).cast::<c_void>();
         // SAFETY: the mapping starts at a page boundary and, like every mapping,
         // extends to the end of its last page. `files` keeps it alive for as long
@@ -294,7 +335,7 @@ impl Metal {
             self.device
                 .newBufferWithBytesNoCopy_length_options_deallocator(
                     start,
-                    file.len().next_multiple_of(page),
+                    file.len().next_multiple_of(page_size()),
                     MTLResourceOptions::StorageModeShared,
                     None,
                 )
@@ -453,6 +494,55 @@ fn write(buffer: &Buffer, values: &[f32]) {
     }
 }
 
+/// Attention reads whole blocks of 32 positions.
+fn whole_blocks(shape: CacheShape) -> CacheShape {
+    CacheShape {
+        capacity: shape.capacity.next_multiple_of(32),
+        ..shape
+    }
+}
+
+/// Bytes for each number in the cache.
+fn value_bytes(precision: Precision) -> usize {
+    match precision {
+        Precision::Half => 2,
+        Precision::Full => 4,
+    }
+}
+
+/// Moves the first `filled` positions of every head to where they belong at a
+/// larger capacity. No kernel may be using the memory.
+fn move_heads(
+    memory: &MmapRaw,
+    from: CacheShape,
+    to: CacheShape,
+    filled: usize,
+    value_bytes: usize,
+) {
+    assert!(filled <= from.capacity && from.capacity <= to.capacity);
+    assert!(to.values() * value_bytes <= memory.len());
+    let row = to.head_dim * value_bytes;
+    // From the last head to the first, so that none lands on one that has yet to
+    // move. The first is in place already.
+    for head in (1..to.kv_heads).rev() {
+        // SAFETY: both shapes fit in the memory, as checked above, so each head's
+        // first `filled` rows are inside it. `copy` allows the two to overlap.
+        unsafe {
+            let start = memory.as_mut_ptr();
+            std::ptr::copy(
+                start.add(head * from.capacity * row),
+                start.add(head * to.capacity * row),
+                filled * row,
+            );
+        }
+    }
+}
+
+fn page_size() -> usize {
+    // SAFETY: sysconf only reads a constant.
+    unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
+}
+
 impl Backend for Metal {
     const BATCH: usize = 512;
     const EXACT: bool = false;
@@ -521,29 +611,56 @@ impl Backend for Metal {
         })
     }
 
-    fn layer_cache(&self, shape: CacheShape, precision: Precision) -> Result<LayerCache> {
+    fn layer_cache(
+        &self,
+        shape: CacheShape,
+        limit: usize,
+        precision: Precision,
+    ) -> Result<LayerCache> {
         if shape.head_dim > 128 {
             bail!(
                 "the Metal backend supports up to 128 values per head, not {}",
                 shape.head_dim
             );
         }
-        // Attention reads whole blocks of 32 positions.
-        let shape = CacheShape {
-            capacity: shape.capacity.next_multiple_of(32),
+        let shape = whole_blocks(shape);
+        let most = whole_blocks(CacheShape {
+            capacity: limit,
             ..shape
-        };
-        let bytes = shape.values()
-            * match precision {
-                Precision::Half => 2,
-                Precision::Full => 4,
-            };
+        });
+        let value = value_bytes(precision);
+        let growing = || self.growing(shape.values() * value, most.values() * value);
         Ok(LayerCache {
             shape,
-            keys: self.new_buffer(bytes)?,
-            values: self.new_buffer(bytes)?,
+            keys: growing()?,
+            values: growing()?,
             precision,
         })
+    }
+
+    /// Metal cannot extend a buffer, so this makes longer ones over the same
+    /// memory. Copying to new memory raised the peak by more than a third: macOS
+    /// counts memory that the GPU has just used for some time after it is freed.
+    fn grow_cache(&self, cache: &mut LayerCache, capacity: usize, filled: usize) -> Result<()> {
+        if capacity <= cache.shape.capacity {
+            return Ok(());
+        }
+        // Kernels that are still running may use what is about to move.
+        autoreleasepool(|_| self.work.borrow_mut().finish())?;
+        let to = whole_blocks(CacheShape {
+            capacity,
+            ..cache.shape
+        });
+        let value = value_bytes(cache.precision);
+        // Before anything moves, so that a failure leaves the cache as it was.
+        let keys = self.cover(&cache.keys.memory, to.values() * value)?;
+        let values = self.cover(&cache.values.memory, to.values() * value)?;
+        for (growing, buffer) in [(&mut cache.keys, keys), (&mut cache.values, values)] {
+            move_heads(&growing.memory, cache.shape, to, filled, value);
+            growing.buffer = buffer;
+        }
+        cache.shape = to;
+        Ok(())
     }
 
     fn tensor(&self, values: Vec<f32>, cols: usize) -> Result<Tensor> {
@@ -703,8 +820,8 @@ impl Backend for Metal {
             buffers: &[
                 (&keys.buffer, keys.offset),
                 (&values.buffer, values.offset),
-                (&cache.keys, 0),
-                (&cache.values, 0),
+                (&cache.keys.buffer, 0),
+                (&cache.values.buffer, 0),
             ],
             scratch: &[],
             grid: Grid::Threads([head_dim / 4, kv_heads, tokens]),
@@ -732,8 +849,8 @@ impl Backend for Metal {
             params: Some(&params),
             buffers: &[
                 (&queries.buffer, queries.offset),
-                (&cache.keys, 0),
-                (&cache.values, 0),
+                (&cache.keys.buffer, 0),
+                (&cache.values.buffer, 0),
                 (&out.buffer, out.offset),
             ],
             scratch: &scratch,
