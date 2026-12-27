@@ -95,6 +95,7 @@ left to the compiler.
 | `serde_json` | Only for reading model files. |
 | `memmap2`, `libc` | Thin wrappers over system calls. |
 | `objc2`, `objc2-foundation`, `objc2-metal` | Generated bindings to Apple's interfaces, only on macOS. |
+| `block2` | Part of the same bindings, so it was in the build already. It keeps the cache's memory mapped until Metal lets go of it. |
 | `unicode-normalization`, `unicode-properties` | Unicode data tables that the tokeniser needs. |
 
 There is no regular-expression engine. The tokeniser's split pattern is

@@ -22,7 +22,14 @@ pub trait Backend {
 
     fn matrix(&self, matrix: Matrix) -> Result<Self::Matrix>;
     fn vector(&self, values: Vec<f32>) -> Result<Self::Vector>;
-    fn layer_cache(&self, shape: CacheShape, precision: Precision) -> Result<Self::LayerCache>;
+
+    /// `shape.capacity` can grow later, up to `limit` positions.
+    fn layer_cache(
+        &self,
+        shape: CacheShape,
+        limit: usize,
+        precision: Precision,
+    ) -> Result<Self::LayerCache>;
 
     /// Makes room for `capacity` positions and keeps the first `filled`. Does
     /// nothing if there is room already.

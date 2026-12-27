@@ -42,7 +42,12 @@ impl Backend for Cpu {
         Ok(values)
     }
 
-    fn layer_cache(&self, shape: CacheShape, precision: Precision) -> Result<LayerCache> {
+    fn layer_cache(
+        &self,
+        shape: CacheShape,
+        _limit: usize,
+        precision: Precision,
+    ) -> Result<LayerCache> {
         let storage = match precision {
             Precision::Half => Storage::Half(Values::default()),
             Precision::Full => Storage::Full(Values::default()),

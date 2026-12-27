@@ -165,7 +165,7 @@ impl<B: Backend> Model<B> {
             head_dim: config.head_dim,
             capacity,
         };
-        let layers = (0..config.layers).map(|_| self.backend.layer_cache(shape, precision));
+        let layers = (0..config.layers).map(|_| self.backend.layer_cache(shape, limit, precision));
         Ok(KvCache {
             layers: layers.collect::<Result<_>>()?,
             capacity,
