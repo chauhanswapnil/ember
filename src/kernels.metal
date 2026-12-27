@@ -610,14 +610,20 @@ template <typename Stored>
 #pragma unroll
             for (uint b = 0; b < BLOCKS; b++) {
                 if (b < blocks) {
+                    // As in `linear_batch`, the barriers are only here for speed.
+                    simdgroup_barrier(mem_flags::mem_none);
                     simdgroup_float8x8 query;
+                    Block key[KEY_BLOCKS];
                     simdgroup_load(query, queries + first_query + b * 8, row_length);
 #pragma unroll
                     for (uint k = 0; k < KEY_BLOCKS; k++) {
-                        Block key;
-                        simdgroup_load(key, my_history + k * 8 * HEAD_DIM + b * 8, HEAD_DIM,
+                        simdgroup_load(key[k], my_history + k * 8 * HEAD_DIM + b * 8, HEAD_DIM,
                                        ulong2(0, 0), true);
-                        simdgroup_multiply_accumulate(products[k], query, key, products[k]);
+                    }
+                    simdgroup_barrier(mem_flags::mem_none);
+#pragma unroll
+                    for (uint k = 0; k < KEY_BLOCKS; k++) {
+                        simdgroup_multiply_accumulate(products[k], query, key[k], products[k]);
                     }
                 }
             }
@@ -677,11 +683,16 @@ template <typename Stored>
 #pragma unroll
         for (uint b = 0; b < BLOCKS; b++) {
             if (b < blocks) {
+                simdgroup_barrier(mem_flags::mem_none);
+                Block value[KEY_BLOCKS];
 #pragma unroll
                 for (uint k = 0; k < KEY_BLOCKS; k++) {
-                    Block value;
-                    simdgroup_load(value, my_history + k * 8 * HEAD_DIM + b * 8, HEAD_DIM);
-                    simdgroup_multiply_accumulate(sums[b], weight[k], value, sums[b]);
+                    simdgroup_load(value[k], my_history + k * 8 * HEAD_DIM + b * 8, HEAD_DIM);
+                }
+                simdgroup_barrier(mem_flags::mem_none);
+#pragma unroll
+                for (uint k = 0; k < KEY_BLOCKS; k++) {
+                    simdgroup_multiply_accumulate(sums[b], weight[k], value[k], sums[b]);
                 }
             }
         }
