@@ -7,30 +7,55 @@ one it misses.
 
 ## Compared with llama.cpp and MLX
 
-M4 MacBook Pro, 16 GB, macOS 27.3, 2026-12-25, with other programs open. Qwen3-0.6B
-in 4-bit, llama.cpp b13710, MLX 0.33.0 with mlx-lm 0.32.2. MLX runs Ember's own
-weights file. `scripts/compare.sh` repeats it. M1 figures are missing: that machine
-is in use for other work.
+M4 MacBook Pro, 16 GB, macOS 27.3, 2026-12-27, commit `6e96da2`, on mains power with
+a load of 1.2 to 1.6. Qwen3-0.6B in 4-bit with a 16-bit cache, llama.cpp b13710, MLX
+0.33.0 with mlx-lm 0.32.2. MLX runs Ember's own weights file. `scripts/compare.sh`
+repeats it. M1 figures are missing: that machine is in use for other work.
 
 | Tokens/s | Prompt, 512 | Generation after 512 | Prompt, 3,968 | Generation after 3,968 |
 | --- | --- | --- | --- | --- |
-| Ember | 2,413 | 146 | 1,423 | 94 |
-| MLX | 2,935 | 178 | 2,278 | 110 |
-| llama.cpp Q4_0 | 2,998 | 159 | 1,909 | 97 |
-| llama.cpp Q4_K_M | 2,823 | 141 | 1,836 | 92 |
-| Ember against the fastest | 80% | 82% | 62% | 86% |
+| Ember | 2,485 | 155 | 1,427 | 94 |
+| MLX | 2,932 | 203 | 2,285 | 113 |
+| llama.cpp Q4_0 | 3,029 | 169 | 1,913 | 98 |
+| llama.cpp Q4_K_M | 2,856 | 164 | 1,854 | 96 |
+| Ember against the fastest | 82% | 77% | 62% | 84% |
 
-Ember's figures are medians of 5 runs, the others' are means of 5.
+Each figure is the median of three passes. Within a pass, Ember's are medians of 5 runs
+and the others' are means of 5. Passes differed by up to 5%.
 
-| Peak footprint | 512 + 128 | 3,968 + 128 |
+| All memory | 512 + 128 | 3,968 + 128 |
 | --- | --- | --- |
-| Ember | 208 MB | 633 MB |
-| MLX | 1,328 MB | 1,960 MB |
-| llama.cpp Q4_0 | 309 MB | 1,097 MB |
+| Ember | 580 MB | 1,005 MB |
+| llama.cpp Q4_0 | 996 MB | 1,780 MB |
+| llama.cpp Q4_K_M | 1,010 MB | 1,794 MB |
+| MLX | 1,329 MB | 1,961 MB |
 
-The footprint leaves out the pages of a mapped file. Ember and llama.cpp map the
-weights, about 0.37 GB, so add that to theirs for a fair comparison. MLX reads them
-into memory of its own.
+At 4,096 tokens Ember is therefore just over [step 2's](plan.md) 1 GB on the GPU. The CPU
+backend took 854 MB, [measured on Linux](quantisation.md#memory).
+
+MLX's figure includes freed buffers that it keeps for reuse. Without them its footprint
+at 3,968 + 128 is 1,736 MB, still the second highest.
+
+### What "all memory" counts
+
+The peak footprint that macOS reports does not cover the same things for each engine:
+
+| 3,968 + 128 | Footprint | Used only by the GPU | Mapped weights | All memory |
+| --- | --- | --- | --- | --- |
+| Ember | 632 MB | 0 | 373 MB | 1,005 MB |
+| llama.cpp Q4_0 | 1,097 MB | 307 MB | 376 MB | 1,780 MB |
+| MLX | 1,962 MB | 0 | 0 | 1,962 MB |
+
+- **Mapped weights.** Ember and llama.cpp map the file, and the footprint leaves mapped
+  files out. MLX reads the weights into memory of its own.
+- **Memory used only by the GPU.** If a program shares its own memory with the GPU, macOS
+  does not count a page until the CPU has used it too. For llama.cpp that hides its
+  compute buffer. The resident size and `vmmap` miss it as well.
+
+`scripts/memory_probe.c` asks the kernel which pages are in memory, from inside each
+program, and so finds all three. The comparison of 2026-12-25 gave footprints and said to
+add the weights. Ember's figure was complete, because its cache came from Metal then.
+llama.cpp's was about 0.3 GB too low.
 
 ## Where the time goes
 

@@ -74,6 +74,10 @@ therefore grows it once.
   In a 34,000-token session it took 1.5 GB extra instead: macOS counts memory that
   the GPU has just used for some time after it is freed, up to a second, and nothing
   that we tried made it let go sooner.
+- **The CPU writes to every new page first.** Otherwise macOS leaves the pages that only
+  the GPU uses out of the footprint. `ember bench` then reported 162 MB instead of
+  633 MB. It takes no extra memory, because the GPU brings in the whole buffer anyway,
+  and no time that we could measure over a full session.
 - **Cutting the cache back keeps its memory.** In an agent session the next prompt
   usually fills it again.
 

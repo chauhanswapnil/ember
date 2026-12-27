@@ -26,9 +26,11 @@ on battery, so the times are less certain than the memory.
 | Splitting text into tokens | 0.2 s |
 | Reading new prompt tokens | 197 s, 292 tokens/s |
 | Writing replies | 140 s, 33.8 tokens/s |
-| Peak footprint | 4,126 MB |
+| Peak footprint | 4,140 MB |
 
-"Peak" is the highest footprint since the start.
+"Peak" is the highest footprint since the start. The peaks are from commit `f3b6b91`,
+which made macOS count the whole cache. Earlier versions of this page gave 192 MB after
+turn 1 and 4,126 MB at the end, because the newest part of the cache was missing.
 
 | Turn | Prompt | Reused | New | Read | Reply | Write | Tokens/s | Peak |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -86,12 +88,13 @@ and take 42% of the reading time.
 ## The same session with an 8-bit cache
 
 Commit `4b04e24`, 2026-12-27, on mains power with other apps open. Each cache replayed
-the whole session twice, in the order 16, 8, 8, 16 bits. The times are means of two.
+the whole session twice, in the order 16, 8, 8, 16 bits. The times are means of two. The
+peaks are from `f3b6b91`, which counts the whole cache.
 
 | Qwen3-0.6B | 16-bit cache | 8-bit cache | Change |
 | --- | --- | --- | --- |
-| Peak footprint, after turn 12 | 1,244 MB | 741 MB | -40% |
-| Peak footprint, end | 4,126 MB | 2,223 MB | -46% |
+| Peak footprint, after turn 12 | 1,262 MB | 750 MB | -41% |
+| Peak footprint, end | 4,140 MB | 2,231 MB | -46% |
 | Reading new prompt tokens | 190 s | 194 s | +2% |
 | Writing replies | 133 s | 140 s | +6% |
 
@@ -133,7 +136,7 @@ memory goes. In this order:
 
 1. **Grow the cache as it fills.** It takes 4.1 GB on the first turn, when 0.1 GB
    would do. This is the easiest change and alters no results. *Done: the first turn
-   now takes 0.2 GB.*
+   now takes 0.3 GB.*
 2. **An 8-bit cache.** Qwen3-4B with this whole session would need 5.1 GB of cache
    next to 2.3 GB of weights, which an 8 GB machine cannot hold. Eight bits with a
    scale per group roughly halves the cache. Writing a reply mostly reads the cache,
