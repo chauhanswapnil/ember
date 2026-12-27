@@ -42,6 +42,48 @@ At 4,096 tokens the cache takes 0.47 GB in 16-bit floats and twice that in 32-bi
 The 32-bit one stays because the reference uses 32-bit floats throughout, so
 `ember verify` needs it for a tight tolerance.
 
+## The KV cache grows by 256 positions at a time
+
+Reserving a full-length conversation up front took 4.1 GB on the first turn of a long
+session. Now a cache starts with room for 256 positions and is extended to the next
+multiple of 256 that holds the tokens about to run, up to its limit. A long prompt
+therefore grows it once.
+
+- **A fixed step, not a doubling.** Doubling can leave half the memory unused. The
+  usual reason for it is that a fixed step copies too often, but writing a token
+  already reads the whole cache once. One copy every 256 tokens therefore stays a small
+  and roughly constant share of the work at any length. Up to 255 positions go
+  unused, which is 29 MB for Qwen3-0.6B.
+- **One block of memory per layer, not a chain of blocks.** A chain would never copy,
+  but every attention kernel would have to cross from block to block.
+- **On the CPU the allocation is extended in place** and each head's history is moved
+  within it, so growing needs no second copy of the keys and values.
+- **On Metal it grows in place too.** Addresses are reserved up to the cache's limit,
+  which takes no memory, and each growth makes a longer buffer over the same pages.
+  Copying to new buffers looked simpler, with one layer's cache as the expected extra.
+  In a 34,000-token session it took 1.5 GB extra instead: macOS counts memory that
+  the GPU has just used for some time after it is freed, up to a second, and nothing
+  that we tried made it let go sooner.
+- **Cutting the cache back keeps its memory.** In an agent session the next prompt
+  usually fills it again.
+
+Measured on 4 cores of x86-64 Linux, with Qwen3-0.6B in 4 bits and a 16-bit cache:
+
+| | Before | After |
+| --- | --- | --- |
+| Peak resident, a short reply with `--max-tokens 32000` | 4,110 MB | 438 MB |
+| Peak resident, the same reply with `--max-tokens 256` | 438 MB | 438 MB |
+
+| Growing by 256 positions, all layers | Time |
+| --- | --- |
+| from 1,024 | 28 ms |
+| from 4,096 | 54 ms |
+| from 16,384 | 169 ms |
+| from 32,768 | 326 ms |
+
+The peak while growing was the size of the new cache, with nothing on top. For the M4,
+see [session.md](session.md#the-whole-session-qwen3-06b).
+
 ## One hand-vectorised loop
 
 The multiply loop in `ops.rs` uses the vector types in `simd.rs`. As a plain loop,
@@ -56,6 +98,7 @@ left to the compiler.
 | `serde_json` | Only for reading model files. |
 | `memmap2`, `libc` | Thin wrappers over system calls. |
 | `objc2`, `objc2-foundation`, `objc2-metal` | Generated bindings to Apple's interfaces, only on macOS. |
+| `block2` | Part of the same bindings, so it was in the build already. It keeps the cache's memory mapped until Metal lets go of it. |
 | `unicode-normalization`, `unicode-properties` | Unicode data tables that the tokeniser needs. |
 
 There is no regular-expression engine. The tokeniser's split pattern is

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::backend::{Backend, CacheShape, Precision};
-use crate::cache::KvCache;
+use crate::cache::{KvCache, capacity_for};
 use crate::config::Config;
 use crate::cpu::Cpu;
 use crate::error::{Result, bail};
@@ -150,24 +150,26 @@ impl<B: Backend> Model<B> {
         &self.backend
     }
 
-    /// An empty cache with room for `capacity` positions.
-    pub fn new_cache(&self, capacity: usize, precision: Precision) -> Result<KvCache<B>> {
+    /// An empty cache that can grow to `limit` positions.
+    pub fn new_cache(&self, limit: usize, precision: Precision) -> Result<KvCache<B>> {
         let config = &self.config;
-        if capacity > config.max_positions {
+        if limit > config.max_positions {
             bail!(
-                "a context of {capacity} tokens is longer than the model's limit of {}",
+                "a context of {limit} tokens is longer than the model's limit of {}",
                 config.max_positions
             );
         }
+        let capacity = capacity_for(1, limit);
         let shape = CacheShape {
             kv_heads: config.kv_heads,
             head_dim: config.head_dim,
             capacity,
         };
-        let layers = (0..config.layers).map(|_| self.backend.layer_cache(shape, precision));
+        let layers = (0..config.layers).map(|_| self.backend.layer_cache(shape, limit, precision));
         Ok(KvCache {
             layers: layers.collect::<Result<_>>()?,
             capacity,
+            limit,
             len: 0,
         })
     }
@@ -223,14 +225,15 @@ impl<B: Backend> Model<B> {
         {
             bail!("token {token} is outside the vocabulary");
         }
-        if tokens.len() > cache.capacity() - cache.len() {
+        if tokens.len() > cache.limit() - cache.len() {
             bail!(
                 "{} tokens do not fit: {} of {} context positions are in use",
                 tokens.len(),
                 cache.len(),
-                cache.capacity()
+                cache.limit()
             );
         }
+        cache.reserve(&self.backend, tokens.len())?;
 
         let mut pass = Pass {
             backend: &self.backend,

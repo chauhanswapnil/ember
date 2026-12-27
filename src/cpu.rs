@@ -1,7 +1,7 @@
 //! The CPU backend: the reference for every other one.
 
 use crate::backend::{Backend, CacheShape, Precision};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::ops::{self, KeysValues};
 use crate::tensor::{F16, Matrix};
 
@@ -19,6 +19,7 @@ enum Storage {
 
 /// Laid out as `[kv_head][position][head_dim]`, so that attention reads each
 /// head's history from start to end.
+#[derive(Default)]
 struct Values<T> {
     keys: Vec<T>,
     values: Vec<T>,
@@ -41,14 +42,42 @@ impl Backend for Cpu {
         Ok(values)
     }
 
-    /// The allocator returns zeroed pages lazily, so memory is only used as
-    /// positions are filled.
-    fn layer_cache(&self, shape: CacheShape, precision: Precision) -> Result<LayerCache> {
+    fn layer_cache(
+        &self,
+        shape: CacheShape,
+        _limit: usize,
+        precision: Precision,
+    ) -> Result<LayerCache> {
         let storage = match precision {
-            Precision::Half => Storage::Half(Values::new(shape.values())),
-            Precision::Full => Storage::Full(Values::new(shape.values())),
+            Precision::Half => Storage::Half(Values::default()),
+            Precision::Full => Storage::Full(Values::default()),
         };
-        Ok(LayerCache { shape, storage })
+        let empty = CacheShape {
+            capacity: 0,
+            ..shape
+        };
+        let mut cache = LayerCache {
+            shape: empty,
+            storage,
+        };
+        self.grow_cache(&mut cache, shape.capacity, 0)?;
+        Ok(cache)
+    }
+
+    fn grow_cache(&self, cache: &mut LayerCache, capacity: usize, filled: usize) -> Result<()> {
+        if capacity <= cache.shape.capacity {
+            return Ok(());
+        }
+        let to = CacheShape {
+            capacity,
+            ..cache.shape
+        };
+        match &mut cache.storage {
+            Storage::Half(cached) => cached.grow(cache.shape, to, filled)?,
+            Storage::Full(cached) => cached.grow(cache.shape, to, filled)?,
+        }
+        cache.shape = to;
+        Ok(())
     }
 
     fn tensor(&self, values: Vec<f32>, _cols: usize) -> Result<Vec<f32>> {
@@ -114,12 +143,27 @@ impl Backend for Cpu {
     }
 }
 
-impl<T: Clone + Default + From<f32> + ops::Widen + Sync> Values<T> {
-    fn new(len: usize) -> Self {
-        Values {
-            keys: vec![T::default(); len],
-            values: vec![T::default(); len],
+impl<T: Copy + Default + From<f32> + ops::Widen + Sync> Values<T> {
+    /// Extends the allocations, then moves each head's history to its new place.
+    /// Nothing changes unless there is memory for both.
+    fn grow(&mut self, from: CacheShape, to: CacheShape, filled: usize) -> Result<()> {
+        for stored in [&mut self.keys, &mut self.values] {
+            // `reserve` and `resize` alone may take twice what is needed.
+            stored
+                .try_reserve_exact(to.values() - stored.len())
+                .map_err(|e| Error::new(format!("cannot make room in the cache: {e}")))?;
         }
+        for stored in [&mut self.keys, &mut self.values] {
+            stored.resize(to.values(), T::default());
+            // From the last head to the first, so that none lands on one that has
+            // yet to move. The first is in place already.
+            for head in (1..to.kv_heads).rev() {
+                let start = head * from.capacity * from.head_dim;
+                let end = start + filled * from.head_dim;
+                stored.copy_within(start..end, head * to.capacity * to.head_dim);
+            }
+        }
+        Ok(())
     }
 
     fn attend(

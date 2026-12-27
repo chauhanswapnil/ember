@@ -98,6 +98,8 @@ impl<'a, B: Backend> Replay<'a, B> {
         // The last token has to run again if all are there: its logits are needed.
         let reused = same.count().min(prompt.len().saturating_sub(1));
         self.cache.truncate(reused);
+        // If the model fails, the next prompt must not count on what is gone.
+        self.tokens.truncate(reused);
         self.logits = self
             .model
             .forward(&prompt[reused..], &mut self.cache, Logits::Last)?;
@@ -130,6 +132,11 @@ impl<'a, B: Backend> Replay<'a, B> {
             time: start.elapsed(),
             predicted,
         })
+    }
+
+    /// What the model predicts next, after the last prompt or reply.
+    pub fn logits(&self) -> &[f32] {
+        &self.logits
     }
 
     /// Positions of the cache in use.

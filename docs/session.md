@@ -12,69 +12,82 @@ scripts/sessions.sh
 ```
 
 All figures are from the M4 MacBook Pro with 16 GB, on Metal, with 4-bit weights and
-a 16-bit cache, on 2026-12-25. M1 figures are missing: that machine is in use for
+a 16-bit cache. M1 figures are missing: that machine is in use for
 other work.
 
 ## The whole session, Qwen3-0.6B
 
-Recorded with the first Metal version, `dc892f1`. The faster kernels were only run
-on the first 12 turns.
+Commit `b2a703c`, 2026-12-27, with the cache growing as it fills. The Mac was in use and
+on battery, so the times are less certain than the memory.
 
 | | |
 | --- | --- |
 | Prompt tokens | 503,489, of which 446,054 (88.6%) were reused from the cache |
 | Splitting text into tokens | 0.2 s |
-| Reading new prompt tokens | 286 s, 201 tokens/s |
-| Writing replies | 202 s, 23.5 tokens/s |
-| Peak footprint | 4,207 MB |
+| Reading new prompt tokens | 197 s, 292 tokens/s |
+| Writing replies | 140 s, 33.8 tokens/s |
+| Peak footprint | 4,126 MB |
 
-| Turn | Prompt | Reused | New | Read | Reply | Write | Tokens/s |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 826 | 0.0% | 826 | 0.81 s | 56 | 0.42 s | 134.5 |
-| 2 | 990 | 89.1% | 108 | 0.08 s | 50 | 0.38 s | 130.7 |
-| 3 | 1,361 | 76.4% | 321 | 0.25 s | 101 | 0.86 s | 117.8 |
-| 4 | 4,582 | 31.9% | 3,120 | 3.87 s | 115 | 1.76 s | 65.4 |
-| 5 | 6,551 | 71.7% | 1,854 | 3.72 s | 115 | 2.23 s | 51.7 |
-| 6 | 6,739 | 98.9% | 73 | 0.27 s | 120 | 2.56 s | 46.9 |
-| 7 | 6,942 | 98.8% | 83 | 0.29 s | 105 | 2.16 s | 48.6 |
-| 8 | 7,883 | 89.4% | 836 | 2.18 s | 435 | 9.95 s | 43.7 |
-| **9** | 8,045 | **10.3%** | 7,219 | 11.82 s | 46 | 1.03 s | 44.5 |
-| 10 | 8,512 | 95.1% | 421 | 1.23 s | 138 | 3.25 s | 42.5 |
-| 11 | 8,673 | 99.7% | 23 | 0.16 s | 267 | 6.44 s | 41.4 |
-| 12 | 8,954 | 99.8% | 14 | 0.16 s | 82 | 2.00 s | 40.9 |
-| 13 | 10,484 | 86.2% | 1,448 | 4.65 s | 87 | 2.43 s | 35.9 |
-| 14 | 12,492 | 84.6% | 1,921 | 7.14 s | 101 | 3.22 s | 31.4 |
-| 15 | 14,193 | 88.7% | 1,600 | 6.76 s | 50 | 1.81 s | 27.7 |
-| 16 | 14,832 | 96.0% | 589 | 2.92 s | 269 | 10.15 s | 26.5 |
-| **17** | 14,964 | **53.8%** | 6,919 | 25.52 s | 49 | 1.86 s | 26.4 |
-| 18 | 16,922 | 88.7% | 1,909 | 9.56 s | 59 | 2.50 s | 23.6 |
-| 19 | 18,137 | 93.6% | 1,156 | 6.35 s | 143 | 6.25 s | 22.9 |
-| 20 | 18,432 | 99.2% | 152 | 0.86 s | 176 | 7.82 s | 22.5 |
-| 21 | 20,165 | 92.3% | 1,557 | 9.44 s | 655 | 31.63 s | 20.7 |
-| **22** | 20,588 | **72.7%** | 5,624 | 30.74 s | 44 | 2.16 s | 20.3 |
-| 23 | 21,315 | 96.8% | 683 | 4.54 s | 43 | 2.16 s | 19.9 |
-| 24 | 22,439 | 95.2% | 1,081 | 7.35 s | 63 | 3.30 s | 19.1 |
-| 25 | 24,196 | 93.0% | 1,694 | 12.03 s | 69 | 3.86 s | 17.9 |
-| 26 | 26,925 | 90.1% | 2,660 | 20.76 s | 223 | 13.78 s | 16.2 |
-| 27 | 27,162 | 99.9% | 14 | 0.43 s | 150 | 9.37 s | 16.0 |
-| 28 | 27,326 | 99.9% | 14 | 0.44 s | 81 | 5.08 s | 16.0 |
-| 29 | 27,757 | 98.7% | 350 | 2.97 s | 262 | 16.78 s | 15.6 |
-| **30** | 27,934 | **73.7%** | 7,346 | 54.25 s | 57 | 3.67 s | 15.5 |
-| 31 | 33,293 | 84.1% | 5,302 | 49.05 s | 64 | 4.82 s | 13.3 |
-| 32 | 33,875 | 98.5% | 518 | 5.69 s | 468 | 35.85 s | 13.1 |
+"Peak" is the highest footprint since the start.
 
-The footprint is between 4,145 and 4,207 MB on every turn, because the cache is
-reserved for the longest turn before the first one starts. The mapped weights,
-0.37 GB, come on top.
+| Turn | Prompt | Reused | New | Read | Reply | Write | Tokens/s | Peak |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 826 | 0.0% | 826 | 0.42 s | 56 | 0.43 s | 131.1 | 192 MB |
+| 2 | 990 | 89.1% | 108 | 0.08 s | 50 | 0.38 s | 130.0 | 321 MB |
+| 3 | 1,361 | 76.4% | 321 | 0.22 s | 101 | 0.79 s | 128.6 | 344 MB |
+| 4 | 4,582 | 31.9% | 3,120 | 3.05 s | 115 | 1.46 s | 78.7 | 728 MB |
+| 5 | 6,551 | 71.7% | 1,854 | 2.67 s | 115 | 1.73 s | 66.3 | 965 MB |
+| 6 | 6,739 | 98.9% | 73 | 0.25 s | 120 | 1.83 s | 65.5 | 977 MB |
+| 7 | 6,942 | 98.8% | 83 | 0.32 s | 105 | 1.55 s | 67.9 | 1,006 MB |
+| 8 | 7,883 | 89.4% | 836 | 1.57 s | 435 | 7.07 s | 61.5 | 1,153 MB |
+| **9** | 8,045 | **10.3%** | 7,219 | 8.86 s | 46 | 0.74 s | 62.4 | 1,200 MB |
+| 10 | 8,512 | 95.1% | 421 | 0.90 s | 138 | 2.31 s | 59.9 | 1,200 MB |
+| 11 | 8,673 | 99.7% | 23 | 0.15 s | 267 | 4.51 s | 59.2 | 1,217 MB |
+| 12 | 8,954 | 99.8% | 14 | 0.15 s | 82 | 1.47 s | 55.8 | 1,247 MB |
+| 13 | 10,484 | 86.2% | 1,448 | 3.10 s | 87 | 1.76 s | 49.4 | 1,412 MB |
+| 14 | 12,492 | 84.6% | 1,921 | 4.90 s | 101 | 2.30 s | 44.0 | 1,646 MB |
+| 15 | 14,193 | 88.7% | 1,600 | 4.70 s | 50 | 1.18 s | 42.2 | 1,824 MB |
+| 16 | 14,832 | 96.0% | 589 | 2.11 s | 269 | 6.65 s | 40.5 | 1,913 MB |
+| **17** | 14,964 | **53.8%** | 6,919 | 17.02 s | 49 | 1.20 s | 40.9 | 1,965 MB |
+| 18 | 16,922 | 88.7% | 1,909 | 6.39 s | 59 | 1.57 s | 37.5 | 2,143 MB |
+| 19 | 18,137 | 93.6% | 1,156 | 4.60 s | 143 | 4.39 s | 32.5 | 2,295 MB |
+| 20 | 18,432 | 99.2% | 152 | 0.68 s | 176 | 5.25 s | 33.5 | 2,337 MB |
+| 21 | 20,165 | 92.3% | 1,557 | 6.32 s | 655 | 20.40 s | 32.1 | 2,589 MB |
+| **22** | 20,588 | **72.7%** | 5,624 | 20.83 s | 44 | 1.41 s | 31.1 | 2,637 MB |
+| 23 | 21,315 | 96.8% | 683 | 3.23 s | 43 | 1.42 s | 30.4 | 2,656 MB |
+| 24 | 22,439 | 95.2% | 1,081 | 5.14 s | 63 | 2.15 s | 29.3 | 2,773 MB |
+| 25 | 24,196 | 93.0% | 1,694 | 8.55 s | 69 | 2.63 s | 26.2 | 2,978 MB |
+| 26 | 26,925 | 90.1% | 2,660 | 14.26 s | 223 | 11.74 s | 19.0 | 3,323 MB |
+| 27 | 27,162 | 99.9% | 14 | 0.44 s | 150 | 5.86 s | 25.6 | 3,336 MB |
+| 28 | 27,326 | 99.9% | 14 | 0.43 s | 81 | 3.37 s | 24.0 | 3,365 MB |
+| 29 | 27,757 | 98.7% | 350 | 2.12 s | 262 | 11.08 s | 23.6 | 3,424 MB |
+| **30** | 27,934 | **73.7%** | 7,346 | 35.31 s | 57 | 2.80 s | 20.3 | 3,468 MB |
+| 31 | 33,293 | 84.1% | 5,302 | 33.90 s | 64 | 3.33 s | 19.2 | 3,920 MB |
+| 32 | 33,875 | 98.5% | 518 | 4.27 s | 468 | 25.42 s | 18.4 | 4,126 MB |
+
+The mapped weights, 0.37 GB, come on top of the footprint.
+
+**Memory.** Before the cache could grow (`1764340`), the footprint was 4,130 MB after the
+first turn and 4,195 MB at the end. A version that copied the cache to new memory
+to grow it reached 5,719 MB; [decisions.md](decisions.md#the-kv-cache-grows-by-256-positions-at-a-time)
+explains why.
+
+**Speed.** Both versions replayed the whole session twice, in turns. Fixed cache: 138.3 and
+135.9 s of writing. Growing cache: 140.6 and 135.5 s. The median token took equally
+long. Growing during replies cost about 2.5 s in all, under 2%, and one growth
+delayed its token by up to 0.35 s. Two of the four runs lost mains power for a few
+seconds, so a difference of 1 or 2% beyond that cannot be ruled out.
 
 In the four bold turns the user writes again. Qwen3's template then drops the
 assistant's earlier thinking from the conversation, so everything after the first
 dropped thought has to be read again. Those turns hold 47% of all new prompt tokens
-and take 43% of the reading time.
+and take 42% of the reading time.
 
 ## The first 12 turns, both models, with the final kernels
 
-Commit `e5cada8`. 78.7% of the prompt tokens were reused.
+The first Metal version is `dc892f1` and the final kernels are `e5cada8`, both on
+2026-12-25, before the cache could grow. With a growing cache the peaks are 1,228 MB
+and 1,701 MB. 78.7% of the prompt tokens were reused.
 
 | | Qwen3-0.6B, first version | Qwen3-0.6B, final | Qwen3-4B, first version | Qwen3-4B, final |
 | --- | --- | --- | --- | --- |
@@ -98,7 +111,8 @@ Attention over a long history is where the time goes, and the cache is where the
 memory goes. In this order:
 
 1. **Grow the cache as it fills.** It takes 4.1 GB on the first turn, when 0.1 GB
-   would do. This is the easiest change and alters no results.
+   would do. This is the easiest change and alters no results. *Done: the first turn
+   now takes 0.2 GB.*
 2. **An 8-bit cache.** Qwen3-4B with this whole session would need 5.1 GB of cache
    next to 2.3 GB of weights, which an 8 GB machine cannot hold. Eight bits with a
    scale per group roughly halves the cache. Writing a reply mostly reads the cache,
@@ -109,7 +123,7 @@ memory goes. In this order:
    half precision first.
 4. **Reread the shortened conversation while the user is thinking.** As soon as a
    reply ends, Ember knows what the next prompt will look like without the thoughts.
-   Reading it then does not save work, but it hides up to 54 seconds of waiting, and
+   Reading it then does not save work, but it hides up to 35 seconds of waiting, and
    the output stays exact.
 
 Splitting text into tokens takes under 0.1% of the time and needs nothing.

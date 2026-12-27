@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use ember::backend::Precision;
 use ember::model::{Logits, Model};
+use ember::session::Replay;
 use ember::tokenizer::Tokenizer;
 use ember::verify::{Reference, Tolerance};
 
@@ -147,6 +148,66 @@ fn a_truncated_cache_can_be_continued() {
     assert_eq!(actual, expected);
 }
 
+/// A prompt that does not fit must not leave the replay thinking that it is cached.
+#[test]
+fn a_replay_recovers_from_a_failed_prompt() {
+    let model = model();
+    let tokenizer = Tokenizer::load(&fixture("tokenizer.json")).unwrap();
+    let new_replay = || Replay::new(&model, &tokenizer, 40, Precision::Full).unwrap();
+    let after = |replay: &mut Replay<_>| {
+        let stats = replay.prompt("1 2 3 4 5 6 7").unwrap();
+        (stats.reused, replay.context(), replay.logits().to_vec())
+    };
+    let mut replay = new_replay();
+    replay.prompt("1 2 3 4 5 6 7 8 9").unwrap();
+    assert!(replay.prompt(&"0".repeat(100)).is_err());
+    assert_eq!(after(&mut replay), after(&mut new_replay()));
+}
+
+/// Token ids that need the cache to grow several times.
+fn long_tokens() -> Vec<u32> {
+    (0..700u32).map(|i| i * i * 31 % 420).collect()
+}
+
+/// Growing in the middle of a sequence must not move or lose anything. Reserving
+/// everything first, as one long call does, is the reference.
+#[test]
+fn growing_the_cache_does_not_change_the_result() {
+    let (model, tokens) = (model(), long_tokens());
+    for precision in [Precision::Full, Precision::Half] {
+        let mut cache = model.new_cache(tokens.len(), precision).unwrap();
+        let expected = model.forward(&tokens, &mut cache, Logits::All).unwrap();
+        for step in [1, 100, 256, 300] {
+            let mut cache = model.new_cache(1024, precision).unwrap();
+            let mut actual = Vec::new();
+            for tokens in tokens.chunks(step) {
+                actual.extend(model.forward(tokens, &mut cache, Logits::All).unwrap());
+            }
+            assert!(
+                actual == expected,
+                "{step} at a time with a {precision:?} cache"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_cache_only_takes_the_room_it_needs() {
+    let model = model();
+    let mut cache = model.new_cache(700, Precision::Half).unwrap();
+    assert_eq!((cache.limit(), cache.capacity()), (700, 256));
+    let mut run = |count: usize, keep: usize| {
+        cache.truncate(keep);
+        let tokens = vec![7; count];
+        model.forward(&tokens, &mut cache, Logits::Last).unwrap();
+        (cache.len(), cache.capacity())
+    };
+    assert_eq!(run(256, 0), (256, 256));
+    assert_eq!(run(1, 256), (257, 512));
+    assert_eq!(run(200, 10), (210, 512), "it keeps its room when cut back");
+    assert_eq!(run(490, 210), (700, 700), "it stops at the limit");
+}
+
 #[test]
 fn bad_input_is_an_error() {
     let model = model();
@@ -212,6 +273,25 @@ mod metal {
                 println!("batches of {batch}, {precision:?} cache: {difference:e}");
                 assert!(difference <= tolerance, "batches of {batch}");
             }
+        }
+    }
+
+    /// A cache that grows step by step against one that has its full size at once.
+    #[test]
+    fn growing_the_cache_does_not_change_the_result() {
+        let (model, tokens) = (model(), long_tokens());
+        let batch = 100;
+        for precision in [Precision::Full, Precision::Half] {
+            let mut cache = model.new_cache(tokens.len(), precision).unwrap();
+            let expected = model
+                .forward_in_batches(&tokens, batch, &mut cache, Logits::All)
+                .unwrap();
+            let mut cache = model.new_cache(1024, precision).unwrap();
+            let mut actual = Vec::new();
+            for tokens in tokens.chunks(batch) {
+                actual.extend(model.forward(tokens, &mut cache, Logits::All).unwrap());
+            }
+            assert_eq!(difference(&actual, &expected), 0.0, "{precision:?} cache");
         }
     }
 

@@ -8,6 +8,7 @@
 # Needs models/Qwen3-0.6B-4bit: see docs/quantisation.md.
 set -eu
 cd "$(dirname "$0")/.."
+cargo build --release --quiet
 ember=./target/release/ember
 model=models/Qwen3-0.6B-4bit
 engines=$PWD/reference/engines
