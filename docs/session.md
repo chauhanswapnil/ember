@@ -110,8 +110,8 @@ machine.
 ## The first 12 turns, both models, with the final kernels
 
 The first Metal version is `dc892f1` and the final kernels are `e5cada8`, both on
-2026-12-25, before the cache could grow. With a growing cache the peaks are 1,228 MB
-and 1,701 MB. 78.7% of the prompt tokens were reused.
+2026-12-25, before the cache could grow. With a growing cache, at
+`6e96da2`, the peaks are 1,241 MB and 1,720 MB. 78.7% of the prompt tokens were reused.
 
 | | Qwen3-0.6B, first version | Qwen3-0.6B, final | Qwen3-4B, first version | Qwen3-4B, final |
 | --- | --- | --- | --- | --- |
