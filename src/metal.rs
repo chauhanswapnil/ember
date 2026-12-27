@@ -151,7 +151,7 @@ pub struct LayerCache {
 
 /// A buffer that can be extended without moving. It covers the start of memory
 /// that is reserved for the cache's limit, whose later pages take no space until
-/// they are used.
+/// the buffer reaches them.
 struct Growing {
     memory: Arc<MmapRaw>,
     buffer: Buffer,
@@ -267,14 +267,16 @@ impl Metal {
         let memory = MmapMut::map_anon(most.next_multiple_of(page_size()))
             .map_err(|e| Error::new(format!("cannot reserve addresses for the cache: {e}")))?;
         let memory = Arc::new(MmapRaw::from(memory));
-        let buffer = self.cover(&memory, bytes)?;
+        let buffer = self.cover(&memory, 0, bytes)?;
         Ok(Growing { memory, buffer })
     }
 
     /// A buffer over at least the first `bytes` of `memory`, which it keeps alive.
-    fn cover(&self, memory: &Arc<MmapRaw>, bytes: usize) -> Result<Buffer> {
+    /// An earlier buffer covered the first `covered` bytes.
+    fn cover(&self, memory: &Arc<MmapRaw>, covered: usize, bytes: usize) -> Result<Buffer> {
         let bytes = bytes.next_multiple_of(page_size());
         assert!(bytes <= memory.len());
+        touch(memory, covered, bytes);
         let start = NonNull::new(memory.as_mut_ptr()).expect("a mapping is never at address 0");
         let owner = memory.clone();
         let release = RcBlock::new(move |_: NonNull<c_void>, _: usize| {
@@ -515,6 +517,19 @@ fn row_bytes(shape: CacheShape, precision: Precision) -> usize {
     }
 }
 
+/// Makes the CPU use every page in a range of bytes that nothing has used yet.
+///
+/// macOS leaves pages that only the GPU has used out of the process's footprint,
+/// although they take memory like any other.
+fn touch(memory: &MmapRaw, from: usize, to: usize) {
+    assert!(to <= memory.len());
+    for offset in (from..to).step_by(page_size()) {
+        // SAFETY: the offset is inside the mapping. The page is still all zeroes,
+        // so writing one changes nothing.
+        unsafe { memory.as_mut_ptr().add(offset).write_volatile(0) };
+    }
+}
+
 /// Moves the first `filled` positions of every head to where they belong at a
 /// larger capacity. No kernel may be using the memory.
 fn move_heads(memory: &MmapRaw, from: CacheShape, to: CacheShape, filled: usize, row: usize) {
@@ -651,8 +666,9 @@ impl Backend for Metal {
         });
         let row = row_bytes(to, cache.precision);
         // Before anything moves, so that a failure leaves the cache as it was.
-        let keys = self.cover(&cache.keys.memory, to.rows() * row)?;
-        let values = self.cover(&cache.values.memory, to.rows() * row)?;
+        let extend = |old: &Growing| self.cover(&old.memory, old.buffer.length(), to.rows() * row);
+        let keys = extend(&cache.keys)?;
+        let values = extend(&cache.values)?;
         for (growing, buffer) in [(&mut cache.keys, keys), (&mut cache.values, values)] {
             move_heads(&growing.memory, cache.shape, to, filled, row);
             growing.buffer = buffer;

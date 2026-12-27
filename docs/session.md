@@ -26,44 +26,46 @@ on battery, so the times are less certain than the memory.
 | Splitting text into tokens | 0.2 s |
 | Reading new prompt tokens | 197 s, 292 tokens/s |
 | Writing replies | 140 s, 33.8 tokens/s |
-| Peak footprint | 4,126 MB |
+| Peak footprint | 4,140 MB |
 
-"Peak" is the highest footprint since the start.
+"Peak" is the highest footprint since the start. The peaks are from commit `f3b6b91`,
+which made macOS count the whole cache. Earlier versions of this page gave 192 MB after
+turn 1 and 4,126 MB at the end, because the newest part of the cache was missing.
 
 | Turn | Prompt | Reused | New | Read | Reply | Write | Tokens/s | Peak |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 826 | 0.0% | 826 | 0.42 s | 56 | 0.43 s | 131.1 | 192 MB |
-| 2 | 990 | 89.1% | 108 | 0.08 s | 50 | 0.38 s | 130.0 | 321 MB |
-| 3 | 1,361 | 76.4% | 321 | 0.22 s | 101 | 0.79 s | 128.6 | 344 MB |
-| 4 | 4,582 | 31.9% | 3,120 | 3.05 s | 115 | 1.46 s | 78.7 | 728 MB |
-| 5 | 6,551 | 71.7% | 1,854 | 2.67 s | 115 | 1.73 s | 66.3 | 965 MB |
-| 6 | 6,739 | 98.9% | 73 | 0.25 s | 120 | 1.83 s | 65.5 | 977 MB |
-| 7 | 6,942 | 98.8% | 83 | 0.32 s | 105 | 1.55 s | 67.9 | 1,006 MB |
-| 8 | 7,883 | 89.4% | 836 | 1.57 s | 435 | 7.07 s | 61.5 | 1,153 MB |
-| **9** | 8,045 | **10.3%** | 7,219 | 8.86 s | 46 | 0.74 s | 62.4 | 1,200 MB |
-| 10 | 8,512 | 95.1% | 421 | 0.90 s | 138 | 2.31 s | 59.9 | 1,200 MB |
-| 11 | 8,673 | 99.7% | 23 | 0.15 s | 267 | 4.51 s | 59.2 | 1,217 MB |
-| 12 | 8,954 | 99.8% | 14 | 0.15 s | 82 | 1.47 s | 55.8 | 1,247 MB |
-| 13 | 10,484 | 86.2% | 1,448 | 3.10 s | 87 | 1.76 s | 49.4 | 1,412 MB |
-| 14 | 12,492 | 84.6% | 1,921 | 4.90 s | 101 | 2.30 s | 44.0 | 1,646 MB |
-| 15 | 14,193 | 88.7% | 1,600 | 4.70 s | 50 | 1.18 s | 42.2 | 1,824 MB |
-| 16 | 14,832 | 96.0% | 589 | 2.11 s | 269 | 6.65 s | 40.5 | 1,913 MB |
-| **17** | 14,964 | **53.8%** | 6,919 | 17.02 s | 49 | 1.20 s | 40.9 | 1,965 MB |
-| 18 | 16,922 | 88.7% | 1,909 | 6.39 s | 59 | 1.57 s | 37.5 | 2,143 MB |
-| 19 | 18,137 | 93.6% | 1,156 | 4.60 s | 143 | 4.39 s | 32.5 | 2,295 MB |
-| 20 | 18,432 | 99.2% | 152 | 0.68 s | 176 | 5.25 s | 33.5 | 2,337 MB |
-| 21 | 20,165 | 92.3% | 1,557 | 6.32 s | 655 | 20.40 s | 32.1 | 2,589 MB |
-| **22** | 20,588 | **72.7%** | 5,624 | 20.83 s | 44 | 1.41 s | 31.1 | 2,637 MB |
-| 23 | 21,315 | 96.8% | 683 | 3.23 s | 43 | 1.42 s | 30.4 | 2,656 MB |
-| 24 | 22,439 | 95.2% | 1,081 | 5.14 s | 63 | 2.15 s | 29.3 | 2,773 MB |
-| 25 | 24,196 | 93.0% | 1,694 | 8.55 s | 69 | 2.63 s | 26.2 | 2,978 MB |
-| 26 | 26,925 | 90.1% | 2,660 | 14.26 s | 223 | 11.74 s | 19.0 | 3,323 MB |
-| 27 | 27,162 | 99.9% | 14 | 0.44 s | 150 | 5.86 s | 25.6 | 3,336 MB |
-| 28 | 27,326 | 99.9% | 14 | 0.43 s | 81 | 3.37 s | 24.0 | 3,365 MB |
-| 29 | 27,757 | 98.7% | 350 | 2.12 s | 262 | 11.08 s | 23.6 | 3,424 MB |
-| **30** | 27,934 | **73.7%** | 7,346 | 35.31 s | 57 | 2.80 s | 20.3 | 3,468 MB |
-| 31 | 33,293 | 84.1% | 5,302 | 33.90 s | 64 | 3.33 s | 19.2 | 3,920 MB |
-| 32 | 33,875 | 98.5% | 518 | 4.27 s | 468 | 25.42 s | 18.4 | 4,126 MB |
+| 1 | 826 | 0.0% | 826 | 0.42 s | 56 | 0.43 s | 131.1 | 309 MB |
+| 2 | 990 | 89.1% | 108 | 0.08 s | 50 | 0.38 s | 130.0 | 342 MB |
+| 3 | 1,361 | 76.4% | 321 | 0.22 s | 101 | 0.79 s | 128.6 | 373 MB |
+| 4 | 4,582 | 31.9% | 3,120 | 3.05 s | 115 | 1.46 s | 78.7 | 746 MB |
+| 5 | 6,551 | 71.7% | 1,854 | 2.67 s | 115 | 1.73 s | 66.3 | 978 MB |
+| 6 | 6,739 | 98.9% | 73 | 0.25 s | 120 | 1.83 s | 65.5 | 991 MB |
+| 7 | 6,942 | 98.8% | 83 | 0.32 s | 105 | 1.55 s | 67.9 | 1,020 MB |
+| 8 | 7,883 | 89.4% | 836 | 1.57 s | 435 | 7.07 s | 61.5 | 1,157 MB |
+| **9** | 8,045 | **10.3%** | 7,219 | 8.86 s | 46 | 0.74 s | 62.4 | 1,217 MB |
+| 10 | 8,512 | 95.1% | 421 | 0.90 s | 138 | 2.31 s | 59.9 | 1,217 MB |
+| 11 | 8,673 | 99.7% | 23 | 0.15 s | 267 | 4.51 s | 59.2 | 1,232 MB |
+| 12 | 8,954 | 99.8% | 14 | 0.15 s | 82 | 1.47 s | 55.8 | 1,262 MB |
+| 13 | 10,484 | 86.2% | 1,448 | 3.10 s | 87 | 1.76 s | 49.4 | 1,426 MB |
+| 14 | 12,492 | 84.6% | 1,921 | 4.90 s | 101 | 2.30 s | 44.0 | 1,661 MB |
+| 15 | 14,193 | 88.7% | 1,600 | 4.70 s | 50 | 1.18 s | 42.2 | 1,860 MB |
+| 16 | 14,832 | 96.0% | 589 | 2.11 s | 269 | 6.65 s | 40.5 | 1,928 MB |
+| **17** | 14,964 | **53.8%** | 6,919 | 17.02 s | 49 | 1.20 s | 40.9 | 1,982 MB |
+| 18 | 16,922 | 88.7% | 1,909 | 6.39 s | 59 | 1.57 s | 37.5 | 2,184 MB |
+| 19 | 18,137 | 93.6% | 1,156 | 4.60 s | 143 | 4.39 s | 32.5 | 2,310 MB |
+| 20 | 18,432 | 99.2% | 152 | 0.68 s | 176 | 5.25 s | 33.5 | 2,352 MB |
+| 21 | 20,165 | 92.3% | 1,557 | 6.32 s | 655 | 20.40 s | 32.1 | 2,604 MB |
+| **22** | 20,588 | **72.7%** | 5,624 | 20.83 s | 44 | 1.41 s | 31.1 | 2,652 MB |
+| 23 | 21,315 | 96.8% | 683 | 3.23 s | 43 | 1.42 s | 30.4 | 2,679 MB |
+| 24 | 22,439 | 95.2% | 1,081 | 5.14 s | 63 | 2.15 s | 29.3 | 2,802 MB |
+| 25 | 24,196 | 93.0% | 1,694 | 8.55 s | 69 | 2.63 s | 26.2 | 3,013 MB |
+| 26 | 26,925 | 90.1% | 2,660 | 14.26 s | 223 | 11.74 s | 19.0 | 3,340 MB |
+| 27 | 27,162 | 99.9% | 14 | 0.44 s | 150 | 5.86 s | 25.6 | 3,350 MB |
+| 28 | 27,326 | 99.9% | 14 | 0.43 s | 81 | 3.37 s | 24.0 | 3,380 MB |
+| 29 | 27,757 | 98.7% | 350 | 2.12 s | 262 | 11.08 s | 23.6 | 3,428 MB |
+| **30** | 27,934 | **73.7%** | 7,346 | 35.31 s | 57 | 2.80 s | 20.3 | 3,483 MB |
+| 31 | 33,293 | 84.1% | 5,302 | 33.90 s | 64 | 3.33 s | 19.2 | 4,089 MB |
+| 32 | 33,875 | 98.5% | 518 | 4.27 s | 468 | 25.42 s | 18.4 | 4,140 MB |
 
 The mapped weights, 0.37 GB, come on top of the footprint.
 
@@ -86,12 +88,13 @@ and take 42% of the reading time.
 ## The same session with an 8-bit cache
 
 Commit `4b04e24`, 2026-12-27, on mains power with other apps open. Each cache replayed
-the whole session twice, in the order 16, 8, 8, 16 bits. The times are means of two.
+the whole session twice, in the order 16, 8, 8, 16 bits. The times are means of two. The
+peaks are from `f3b6b91`, which counts the whole cache.
 
 | Qwen3-0.6B | 16-bit cache | 8-bit cache | Change |
 | --- | --- | --- | --- |
-| Peak footprint, after turn 12 | 1,244 MB | 741 MB | -40% |
-| Peak footprint, end | 4,126 MB | 2,223 MB | -46% |
+| Peak footprint, after turn 12 | 1,262 MB | 750 MB | -41% |
+| Peak footprint, end | 4,140 MB | 2,231 MB | -46% |
 | Reading new prompt tokens | 190 s | 194 s | +2% |
 | Writing replies | 133 s | 140 s | +6% |
 
@@ -107,8 +110,8 @@ machine.
 ## The first 12 turns, both models, with the final kernels
 
 The first Metal version is `dc892f1` and the final kernels are `e5cada8`, both on
-2026-12-25, before the cache could grow. With a growing cache the peaks are 1,228 MB
-and 1,701 MB. 78.7% of the prompt tokens were reused.
+2026-12-25, before the cache could grow. With a growing cache, at
+`6e96da2`, the peaks are 1,241 MB and 1,720 MB. 78.7% of the prompt tokens were reused.
 
 | | Qwen3-0.6B, first version | Qwen3-0.6B, final | Qwen3-4B, first version | Qwen3-4B, final |
 | --- | --- | --- | --- | --- |
@@ -133,7 +136,7 @@ memory goes. In this order:
 
 1. **Grow the cache as it fills.** It takes 4.1 GB on the first turn, when 0.1 GB
    would do. This is the easiest change and alters no results. *Done: the first turn
-   now takes 0.2 GB.*
+   now takes 0.3 GB.*
 2. **An 8-bit cache.** Qwen3-4B with this whole session would need 5.1 GB of cache
    next to 2.3 GB of weights, which an 8 GB machine cannot hold. Eight bits with a
    scale per group roughly halves the cache. Writing a reply mostly reads the cache,
