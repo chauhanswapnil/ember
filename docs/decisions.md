@@ -29,6 +29,9 @@ Looking up embeddings stays on the CPU. It copies one row per token.
 The source is built into the binary, and the system compiles it. Compiling them
 ahead of time needs Xcode, while the rest only needs the command-line tools.
 
+Only the kernels that a model and its cache use are prepared. `attend_batch` is prepared
+for one head size, which made it 4% faster.
+
 ## Metal reads the weights from the mapped file
 
 The GPU gets a buffer over the file's own pages, so the weights are not copied.

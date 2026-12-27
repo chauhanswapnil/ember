@@ -107,6 +107,27 @@ By calculation, Qwen3-4B would need 2.6 GB of cache for this whole session inste
 5.1 GB, next to 2.3 GB of weights. That has not been run, nor has anything on an 8 GB
 machine.
 
+## The same session with faster prompt attention
+
+Commit `7e7b493` against `3f7eff2`, 2026-12-27, on mains power, with a 16-bit cache. For
+the 0.6B model each replayed the whole session twice, in the order before, after, after,
+before, and the figures are means of two. The two runs of a version differed by at most
+0.3 s in total. The 4B model ran its first 12 turns once each.
+
+| | Before | After | Change |
+| --- | --- | --- | --- |
+| 0.6B, reading new prompt tokens | 182.8 s | 115.8 s | -37% |
+| 0.6B, writing replies | 127.8 s | 127.7 s | none |
+| 0.6B, peak footprint | 4,141 MB | 4,145 MB | +4 MB |
+| 0.6B, reading turn 31, with 5,302 new tokens | 30.2 s | 19.5 s | -36% |
+| 4B, reading new prompt tokens | 69.2 s | 56.4 s | -19% |
+| 4B, writing replies | 70.7 s | 70.7 s | none |
+| 4B, peak footprint | 1,720 MB | 1,732 MB | +12 MB |
+
+The larger model gains less, because it spends more of its time on matrix
+multiplication. We have not looked for the cause of the few extra megabytes; for a single
+prompt the footprint fell by 9 MB.
+
 ## The first 12 turns, both models, with the final kernels
 
 The first Metal version is `dc892f1` and the final kernels are `e5cada8`, both on
@@ -145,8 +166,9 @@ memory goes. In this order:
    the end and 0.1% to 0.7% more perplexity. It did not get faster on the GPU: replies
    take about 6% longer.*
 3. **Faster attention for prompts.** This is the one speed that misses the goal
-   against MLX. The untried ideas are in [metal.md](metal.md#not-tried-yet), with
-   half precision first.
+   against MLX. *Done: this session's prompts are now read in 37% less time, and long
+   prompts run at 81% of MLX's speed instead of 62%. Half precision, our first guess,
+   was not the reason: see [metal.md](metal.md#why-attention-became-faster).*
 4. **Reread the shortened conversation while the user is thinking.** As soon as a
    reply ends, Ember knows what the next prompt will look like without the thoughts.
    Reading it then does not save work, but it hides up to 35 seconds of waiting, and

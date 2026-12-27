@@ -63,6 +63,13 @@ failed the limit of 0.0005, once we knew why:
   with the cache on against off. Metal's differences were 0.018 and 0.045. The
   limits are about three times the CPU's figures.
 
+With the 32-bit cache, one check passes with little to spare: the long prompt in 4 bits
+differs by up to 0.00049. Nearly all of its large differences are at one position, 347,
+which was the worst with the previous attention kernel too (0.00035). Over the 11 short
+prompts and 10 other long texts, the root mean square of the differences is 4% to 10%
+lower than it was. So the position magnifies rounding, and a harmless change to a kernel
+could push this check over its limit.
+
 The limits for 8 bits were set before the first run on a GPU, in the same way. A step
 is up to 16 times as large, and changing cached values by a millionth moves the CPU's
 own logits by up to 1.2, with the cache on or off. The greedy output then

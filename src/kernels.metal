@@ -528,8 +528,8 @@ constant float HEADROOM = 16;
 // Registers are what limits this kernel. If it needs more than there are, or indexes an
 // array in them by a number that is only known when it runs, the GPU keeps a stack for
 // every thread. Holding the queries in registers made it 23% slower and took 23 MB.
-// The attribute that Metal has for spotting this, `maxTotalThreadsPerThreadgroup`, did
-// not change, but the process's footprint did.
+// The pipeline's `maxTotalThreadsPerThreadgroup` did not show it, but the process's
+// footprint did.
 //
 // Keys and values stay in the type that holds them exactly, which is `half` for the
 // 16-bit and the 8-bit cache. Queries, scores and sums are 32-bit.
