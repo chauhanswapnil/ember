@@ -11,8 +11,8 @@ scripts/download_4b.sh
 scripts/sessions.sh
 ```
 
-All figures are from the M4 MacBook Pro with 16 GB, on Metal, with 4-bit weights and
-a 16-bit cache. M1 figures are missing: that machine is in use for
+All figures are from the M4 MacBook Pro with 16 GB, on Metal, with 4-bit weights and,
+unless it says otherwise, a 16-bit cache. M1 figures are missing: that machine is in use for
 other work.
 
 ## The whole session, Qwen3-0.6B
@@ -83,6 +83,27 @@ assistant's earlier thinking from the conversation, so everything after the firs
 dropped thought has to be read again. Those turns hold 47% of all new prompt tokens
 and take 42% of the reading time.
 
+## The same session with an 8-bit cache
+
+Commit `4b04e24`, 2026-12-27, on mains power with other apps open. Each cache replayed
+the whole session twice, in the order 16, 8, 8, 16 bits. The times are means of two.
+
+| Qwen3-0.6B | 16-bit cache | 8-bit cache | Change |
+| --- | --- | --- | --- |
+| Peak footprint, after turn 12 | 1,244 MB | 741 MB | -40% |
+| Peak footprint, end | 4,126 MB | 2,223 MB | -46% |
+| Reading new prompt tokens | 190 s | 194 s | +2% |
+| Writing replies | 133 s | 140 s | +6% |
+
+Both 8-bit runs wrote more slowly than both 16-bit runs. The difference in reading is no
+larger than that between the two 16-bit runs. `ember bench` with 3,968 + 128 tokens
+agrees: 1.6% slower on the prompt and 4.3% on generation. What it costs in quality is in
+[quantisation.md](quantisation.md#the-8-bit-cache).
+
+By calculation, Qwen3-4B would need 2.6 GB of cache for this whole session instead of
+5.1 GB, next to 2.3 GB of weights. That has not been run, nor has anything on an 8 GB
+machine.
+
 ## The first 12 turns, both models, with the final kernels
 
 The first Metal version is `dc892f1` and the final kernels are `e5cada8`, both on
@@ -117,7 +138,9 @@ memory goes. In this order:
    next to 2.3 GB of weights, which an 8 GB machine cannot hold. Eight bits with a
    scale per group roughly halves the cache. Writing a reply mostly reads the cache,
    so it should also get faster, but that has to be measured. It must first pass a
-   perplexity test at long contexts.
+   perplexity test at long contexts. *Done, with `--cache-bits 8`: 46% less memory at
+   the end and 0.1% to 0.7% more perplexity. It did not get faster on the GPU: replies
+   take about 6% longer.*
 3. **Faster attention for prompts.** This is the one speed that misses the goal
    against MLX. The untried ideas are in [metal.md](metal.md#not-tried-yet), with
    half precision first.
@@ -137,5 +160,5 @@ narrow, with four operations: make one, append and attend, cut back to a shared
 prefix, and report its size. All the work in the first three points above happens
 behind that interface.
 
-It is not separated yet. The storage format is about to change, so the public
-interface should wait until the 8-bit cache has shown what it needs.
+It is not separated yet. The 8-bit cache fitted behind the same four operations. The
+one thing it needs from the model is that no dimension of the keys dwarfs the rest.

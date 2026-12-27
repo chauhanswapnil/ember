@@ -36,11 +36,21 @@ Files have to be aligned for this, which ours are. Some that MLX writes are not:
 `scripts/align.py` pads their header, once, instead of copying gigabytes of
 weights into memory at every start.
 
-## The KV cache is 16-bit, or 32-bit for checking
+## The KV cache is 16-bit, with 8 bits to save memory and 32 for checking
 
 At 4,096 tokens the cache takes 0.47 GB in 16-bit floats and twice that in 32-bit.
 The 32-bit one stays because the reference uses 32-bit floats throughout, so
 `ember verify` needs it for a tight tolerance.
+
+The 8-bit one roughly halves the memory again, for a [small loss of
+quality](quantisation.md#the-8-bit-cache) and slightly slower replies on Metal, so it is
+a choice (`--cache-bits 8`) and not the default.
+
+- **One scale for each head's key and value.** A score is then one product of whole rows
+  and a multiplication by the scale. Once the keys are balanced, a scale for every 32
+  numbers was no better.
+- **The scale sits at the end of its row.** Growing or cutting back the cache then works
+  as it does for floats, with no second buffer to keep in step.
 
 ## The KV cache grows by 256 positions at a time
 
