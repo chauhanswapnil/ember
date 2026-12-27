@@ -27,6 +27,7 @@ fn tolerance(exact: bool, precision: Precision) -> Tolerance {
         (true, _) => (5e-4, 0.0),
         (false, Precision::Full) => (5e-4, 2e-3),
         (false, Precision::Half) => (5e-2, 1e-1),
+        (false, Precision::Byte) => (3.6, 3.6),
     };
     Tolerance { reference, cache }
 }
@@ -49,8 +50,8 @@ a JSON file on the CPU backend and compares with that. session replays a recorde
 conversation and measures every turn. profile does the same on Metal, one kernel
 at a time, and lists how long each takes.
 
-Every command also takes --threads N. All but quantise take --cache-bits, 16 or
-32: the default is 32 for verify and 16 for the rest. All but quantise and
+Every command also takes --threads N. All but quantise take --cache-bits, 8, 16
+or 32: the default is 32 for verify and 16 for the rest. All but quantise and
 profile take --backend, cpu or metal: the default is cpu.";
 
 /// Calls a function that is generic over the backend with the one asked for.
@@ -406,9 +407,12 @@ impl Options {
 
     fn cache_precision(&mut self, default: usize) -> Result<Precision> {
         match self.number("cache-bits", default)? {
+            8 => Ok(Precision::Byte),
             16 => Ok(Precision::Half),
             32 => Ok(Precision::Full),
-            other => Err(Error::new(format!("--cache-bits is 16 or 32, not {other}"))),
+            other => Err(Error::new(format!(
+                "--cache-bits is 8, 16 or 32, not {other}"
+            ))),
         }
     }
 

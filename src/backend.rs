@@ -86,9 +86,10 @@ pub struct CacheShape {
 }
 
 impl CacheShape {
-    /// How many numbers the keys hold, and again the values.
-    pub fn values(self) -> usize {
-        self.kv_heads * self.capacity * self.head_dim
+    /// How many rows the keys have, and again the values. A row is what one head
+    /// keeps of one position.
+    pub fn rows(self) -> usize {
+        self.kv_heads * self.capacity
     }
 }
 
@@ -99,4 +100,6 @@ pub enum Precision {
     Half,
     /// 32-bit floats, for comparison with a 32-bit reference.
     Full,
+    /// 8-bit whole numbers and a 32-bit scale for each row.
+    Byte,
 }

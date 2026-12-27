@@ -15,7 +15,7 @@ check() {
 }
 check --model "$full" --reference tests/fixtures/Qwen3-0.6B
 check --model "$full" --prompts scripts/long_prompt.json
-for bits in 32 16; do
+for bits in 32 16 8; do
     check --model "$small" --prompts scripts/prompts.json --cache-bits $bits
     check --model "$small" --prompts scripts/long_prompt.json --cache-bits $bits
 done

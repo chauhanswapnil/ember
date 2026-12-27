@@ -95,9 +95,11 @@ impl Model {
         all
     }
 
-    /// Every normalisation weight with its full name in the checkpoint.
-    pub fn vectors(&self) -> Vec<(String, &[f32])> {
-        let mut all = vec![("model.norm.weight".to_owned(), self.norm.as_slice())];
+    /// The full name in the checkpoint and the length of every normalisation
+    /// weight. The model's own copies are not all as they are in the checkpoint:
+    /// see [`balance`].
+    pub fn vectors(&self) -> Vec<(String, usize)> {
+        let mut all = vec![("model.norm.weight".to_owned(), self.norm.len())];
         for (i, layer) in self.layers.iter().enumerate() {
             for (name, vector) in [
                 ("input_layernorm", &layer.attention_norm),
@@ -105,7 +107,7 @@ impl Model {
                 ("self_attn.k_norm", &layer.key_norm),
                 ("post_attention_layernorm", &layer.mlp_norm),
             ] {
-                all.push((format!("model.layers.{i}.{name}.weight"), vector));
+                all.push((format!("model.layers.{i}.{name}.weight"), vector.len()));
             }
         }
         all
@@ -311,16 +313,19 @@ impl<B: Backend> Layer<B> {
             let name = format!("model.layers.{index}.{name}");
             backend.matrix(weights.matrix(&name, rows, cols, config.quantised_group)?)
         };
-        let vector = |name: &str, len| {
-            backend.vector(weights.vector(&format!("model.layers.{index}.{name}.weight"), len)?)
-        };
+        let values =
+            |name: &str, len| weights.vector(&format!("model.layers.{index}.{name}.weight"), len);
+        let vector = |name: &str, len| backend.vector(values(name, len)?);
+        let mut query_norm = values("self_attn.q_norm", config.head_dim)?;
+        let mut key_norm = values("self_attn.k_norm", config.head_dim)?;
+        balance(&mut query_norm, &mut key_norm);
         Ok(Layer {
             attention_norm: vector("input_layernorm", hidden)?,
             query: matrix("self_attn.q_proj", query, hidden)?,
             key: matrix("self_attn.k_proj", key, hidden)?,
             value: matrix("self_attn.v_proj", key, hidden)?,
-            query_norm: vector("self_attn.q_norm", config.head_dim)?,
-            key_norm: vector("self_attn.k_norm", config.head_dim)?,
+            query_norm: backend.vector(query_norm)?,
+            key_norm: backend.vector(key_norm)?,
             attention_output: matrix("self_attn.o_proj", hidden, query)?,
             mlp_norm: vector("post_attention_layernorm", hidden)?,
             gate: matrix("mlp.gate_proj", inner, hidden)?,
@@ -363,5 +368,53 @@ impl<B: Backend> Layer<B> {
         let cols = config.intermediate_size;
         pass.observe(Input::FeedForwardOutput(index), cols, &gated)?;
         backend.add(x, &backend.linear(&self.down, &gated)?)
+    }
+}
+
+/// Moves the size of each dimension of the keys over to the queries, for a cache
+/// that stores a key with one scale.
+///
+/// Qwen3 gives a few dimensions of its keys up to 40 times the weight of the rest.
+/// Those would set the scale, and the others would be left with a handful of steps.
+/// Dividing a dimension of the keys and multiplying the same one of the queries by
+/// the same number leaves their products as they were. The two dimensions that are
+/// rotated together have to share a number, and powers of two make it exact: no
+/// result changes unless the cache rounds.
+fn balance(query_norm: &mut [f32], key_norm: &mut [f32]) {
+    let half = key_norm.len() / 2;
+    for i in 0..half {
+        let pair = [i, i + half];
+        let largest = key_norm[i].abs().max(key_norm[i + half].abs());
+        let factor = largest.log2().round().exp2();
+        if factor.is_normal() {
+            for i in pair {
+                key_norm[i] /= factor;
+                query_norm[i] *= factor;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn balancing_keeps_products_and_evens_out_keys() {
+        let queries = [1.5, -0.3, 2.0, 0.7, 1.1, 0.9];
+        let keys = [96.5, 0.4, 0.0, -2.3, 0.1, 0.0];
+        let (mut q, mut k) = (queries, keys);
+        balance(&mut q, &mut k);
+        for i in 0..6 {
+            assert_eq!(q[i] * k[i], queries[i] * keys[i]);
+        }
+        for i in 0..3 {
+            assert_eq!(q[i] / queries[i], q[i + 3] / queries[i + 3], "pair {i}");
+        }
+        for i in 0..2 {
+            let largest = k[i].abs().max(k[i + 3].abs());
+            assert!((0.7..1.42).contains(&largest), "{largest}");
+        }
+        assert_eq!((q[2], k[2]), (2.0, 0.0), "nothing to even out");
     }
 }
