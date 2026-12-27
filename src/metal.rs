@@ -453,6 +453,52 @@ fn write(buffer: &Buffer, values: &[f32]) {
     }
 }
 
+/// Attention reads whole blocks of 32 positions.
+fn whole_blocks(shape: CacheShape) -> CacheShape {
+    CacheShape {
+        capacity: shape.capacity.next_multiple_of(32),
+        ..shape
+    }
+}
+
+/// Bytes for each number in the cache.
+fn value_bytes(precision: Precision) -> usize {
+    match precision {
+        Precision::Half => 2,
+        Precision::Full => 4,
+    }
+}
+
+/// Copies the first `filled` positions of every head to a buffer with another
+/// capacity. No kernel may be using either buffer.
+fn copy_heads(
+    from: &Buffer,
+    from_shape: CacheShape,
+    to: &Buffer,
+    to_shape: CacheShape,
+    filled: usize,
+    value_bytes: usize,
+) {
+    assert!(filled <= from_shape.capacity && filled <= to_shape.capacity);
+    assert!(from_shape.values() * value_bytes <= from.length());
+    assert!(to_shape.values() * value_bytes <= to.length());
+    let row = from_shape.head_dim * value_bytes;
+    for head in 0..from_shape.kv_heads {
+        // SAFETY: both buffers are in shared memory and hold their whole shape, as
+        // checked above, so each head's first `filled` rows are inside them. They
+        // are separate allocations, so they do not overlap.
+        unsafe {
+            let from = from.contents().cast::<u8>().as_ptr();
+            let to = to.contents().cast::<u8>().as_ptr();
+            std::ptr::copy_nonoverlapping(
+                from.add(head * from_shape.capacity * row),
+                to.add(head * to_shape.capacity * row),
+                filled * row,
+            );
+        }
+    }
+}
+
 impl Backend for Metal {
     const BATCH: usize = 512;
     const EXACT: bool = false;
@@ -528,22 +574,35 @@ impl Backend for Metal {
                 shape.head_dim
             );
         }
-        // Attention reads whole blocks of 32 positions.
-        let shape = CacheShape {
-            capacity: shape.capacity.next_multiple_of(32),
-            ..shape
-        };
-        let bytes = shape.values()
-            * match precision {
-                Precision::Half => 2,
-                Precision::Full => 4,
-            };
+        let shape = whole_blocks(shape);
+        let bytes = shape.values() * value_bytes(precision);
         Ok(LayerCache {
             shape,
             keys: self.new_buffer(bytes)?,
             values: self.new_buffer(bytes)?,
             precision,
         })
+    }
+
+    /// Metal cannot extend a buffer, so this copies into new ones. For a moment,
+    /// one layer takes the old and the new memory.
+    fn grow_cache(&self, cache: &mut LayerCache, capacity: usize, filled: usize) -> Result<()> {
+        if capacity <= cache.shape.capacity {
+            return Ok(());
+        }
+        // Kernels that are still running may write to the old buffers.
+        autoreleasepool(|_| self.work.borrow_mut().finish())?;
+        let to = whole_blocks(CacheShape {
+            capacity,
+            ..cache.shape
+        });
+        let value = value_bytes(cache.precision);
+        let keys = self.new_buffer(to.values() * value)?;
+        let values = self.new_buffer(to.values() * value)?;
+        copy_heads(&cache.keys, cache.shape, &keys, to, filled, value);
+        copy_heads(&cache.values, cache.shape, &values, to, filled, value);
+        (cache.keys, cache.values, cache.shape) = (keys, values, to);
+        Ok(())
     }
 
     fn tensor(&self, values: Vec<f32>, cols: usize) -> Result<Tensor> {

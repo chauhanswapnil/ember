@@ -59,6 +59,17 @@ every earlier one. That is why the gap is widest on the long prompt.
 | Keys, values and queries as 8x8 blocks in `attend_batch` | 5% slower | no |
 | Batches of 1,024 or 2,048 tokens | within noise | no |
 
+## The growing cache is not checked yet
+
+The code that grows the cache on Metal was written without a Mac. It passes the type
+checker for macOS and has never run. The kernels did not change. Before relying on it:
+
+1. `cargo test` compares a cache that grows with one that has its full size at once.
+2. `scripts/check_metal.sh` repeats the comparison with Transformers.
+3. `scripts/sessions.sh` gives the footprint for each turn. It should follow the context
+   instead of starting at 4.1 GB, and speeds should stay within noise of
+   [session.md](session.md).
+
 ## Not tried yet
 
 - **Half precision in the products.** MLX and llama.cpp hold both sides of a product

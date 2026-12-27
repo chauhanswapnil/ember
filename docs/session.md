@@ -63,8 +63,10 @@ on the first 12 turns.
 | 31 | 33,293 | 84.1% | 5,302 | 49.05 s | 64 | 4.82 s | 13.3 |
 | 32 | 33,875 | 98.5% | 518 | 5.69 s | 468 | 35.85 s | 13.1 |
 
-The footprint is between 4,145 and 4,207 MB on every turn, because the cache is
-reserved for the longest turn before the first one starts. The mapped weights,
+The footprint is between 4,145 and 4,207 MB on every turn, because the cache was
+reserved for the longest turn before the first one started. It now
+[grows as it fills](decisions.md#the-kv-cache-grows-by-256-positions-at-a-time), and
+this table has not been recorded again since. The mapped weights,
 0.37 GB, come on top.
 
 In the four bold turns the user writes again. Qwen3's template then drops the
@@ -98,7 +100,8 @@ Attention over a long history is where the time goes, and the cache is where the
 memory goes. In this order:
 
 1. **Grow the cache as it fills.** It takes 4.1 GB on the first turn, when 0.1 GB
-   would do. This is the easiest change and alters no results.
+   would do. This is the easiest change and alters no results. *Done on the CPU;
+   written but [not yet run on Metal](metal.md#the-growing-cache-is-not-checked-yet).*
 2. **An 8-bit cache.** Qwen3-4B with this whole session would need 5.1 GB of cache
    next to 2.3 GB of weights, which an 8 GB machine cannot hold. Eight bits with a
    scale per group roughly halves the cache. Writing a reply mostly reads the cache,

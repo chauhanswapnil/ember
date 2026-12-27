@@ -17,12 +17,21 @@ pub trait Backend {
     type Tensor;
     type Matrix;
     type Vector;
-    /// Keys and values of one layer, with room for a fixed number of positions.
+    /// Keys and values of one layer.
     type LayerCache;
 
     fn matrix(&self, matrix: Matrix) -> Result<Self::Matrix>;
     fn vector(&self, values: Vec<f32>) -> Result<Self::Vector>;
     fn layer_cache(&self, shape: CacheShape, precision: Precision) -> Result<Self::LayerCache>;
+
+    /// Makes room for `capacity` positions and keeps the first `filled`. Does
+    /// nothing if there is room already.
+    fn grow_cache(
+        &self,
+        cache: &mut Self::LayerCache,
+        capacity: usize,
+        filled: usize,
+    ) -> Result<()>;
 
     fn tensor(&self, values: Vec<f32>, cols: usize) -> Result<Self::Tensor>;
     fn read(&self, tensor: &Self::Tensor) -> Result<Vec<f32>>;
