@@ -58,9 +58,12 @@ therefore grows it once.
   but every attention kernel would have to cross from block to block.
 - **On the CPU the allocation is extended in place** and each head's history is moved
   within it, so growing needs no second copy of the keys and values.
-- **Metal cannot extend a buffer.** It copies one layer at a time into new buffers, so
-  the peak is one layer's cache higher for a moment. That is 1/28 of the cache for
-  Qwen3-0.6B.
+- **On Metal it grows in place too.** Addresses are reserved up to the cache's limit,
+  which takes no memory, and each growth makes a longer buffer over the same pages.
+  Copying to new buffers looked simpler, with one layer's cache as the expected extra.
+  In a 34,000-token session it took 1.5 GB extra instead: macOS counts memory that
+  the GPU has just used for some time after it is freed, up to a second, and nothing
+  that we tried made it let go sooner.
 - **Cutting the cache back keeps its memory.** In an agent session the next prompt
   usually fills it again.
 
@@ -78,8 +81,8 @@ Measured on 4 cores of x86-64 Linux, with Qwen3-0.6B in 4 bits and a 16-bit cach
 | from 16,384 | 169 ms |
 | from 32,768 | 326 ms |
 
-The peak while growing was the size of the new cache, with nothing on top. Metal is not
-measured yet: see [metal.md](metal.md#the-growing-cache-is-not-checked-yet).
+The peak while growing was the size of the new cache, with nothing on top. For the M4,
+see [session.md](session.md#the-whole-session-qwen3-06b).
 
 ## One hand-vectorised loop
 
