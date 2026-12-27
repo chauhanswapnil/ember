@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use ember::backend::Precision;
-use ember::model::{Logits, Model};
+use ember::model::{Input, Logits, Model};
 use ember::session::Replay;
 use ember::tokenizer::Tokenizer;
 use ember::verify::{Reference, Tolerance};
@@ -137,6 +137,32 @@ fn batch_size_does_not_change_the_result() {
     for batch in [1, 3, 64, 149] {
         assert_eq!(run(batch), expected, "batches of {batch}");
     }
+}
+
+/// Only the last row is needed then, so the last layer leaves the others out. An
+/// observer still sees them all.
+#[test]
+fn asking_for_the_last_logits_only_does_not_change_them() {
+    let (model, tokens) = (model(), tokens());
+    let vocab_size = model.config().vocab_size;
+    let new_cache = || model.new_cache(tokens.len(), Precision::Half).unwrap();
+    let all = model.forward(&tokens, &mut new_cache(), Logits::All);
+    let expected = &all.unwrap()[(tokens.len() - 1) * vocab_size..];
+    for batch in [1, 64, 149, 150] {
+        let last = model.forward_in_batches(&tokens, batch, &mut new_cache(), Logits::Last);
+        assert_eq!(last.unwrap(), expected, "batches of {batch}");
+    }
+
+    let final_layer = Input::FeedForward(model.config().layers - 1);
+    let mut rows = 0;
+    let mut count = |input, cols: usize, values: &[f32]| {
+        if input == final_layer {
+            rows += values.len() / cols;
+        }
+    };
+    let last = model.forward_observed(&tokens, &mut new_cache(), Logits::Last, &mut count);
+    assert_eq!(last.unwrap(), expected);
+    assert_eq!(rows, tokens.len());
 }
 
 #[test]
@@ -313,17 +339,55 @@ mod metal {
                             let cols = heads * head_dim;
                             (noise(tokens * cols, seed + 10 * position as u64), cols)
                         });
-                    let expected = Cpu
-                        .attention(&q.0, &k.0, &v.0, &mut on_cpu, position)
-                        .unwrap();
+                    Cpu.store(&k.0, &v.0, &mut on_cpu, position).unwrap();
+                    let expected = Cpu.attention(&q.0, heads, &on_cpu, position).unwrap();
                     let [q, k, v] = [q, k, v].map(|(x, cols)| gpu.tensor(x, cols).unwrap());
-                    let actual = gpu.attention(&q, &k, &v, &mut on_gpu, position).unwrap();
+                    gpu.store(&k, &v, &mut on_gpu, position).unwrap();
+                    let actual = gpu.attention(&q, heads, &on_gpu, position).unwrap();
                     let difference = difference(&gpu.read(&actual).unwrap(), &expected);
                     println!(
                         "{kv_heads}x{head_dim}, {precision:?}, {tokens} at {position}: {difference:e}"
                     );
                     assert!(difference <= 1e-4);
                     position += tokens;
+                }
+            }
+        }
+    }
+
+    /// Scores that keep rising by far more than `HEADROOM` in `kernels.metal`, so that
+    /// what was summed up has to be scaled down again and again, and that keep falling.
+    /// The steps are powers of two, so that the scores themselves are exact: at 160, a
+    /// score's own rounding moves a weight by about 0.0001.
+    #[test]
+    fn attention_copes_with_rising_and_falling_scores() {
+        let gpu = Metal::new().unwrap();
+        let (heads, tokens, limit) = (4, 100, 512);
+        let shape = CacheShape {
+            kv_heads: 2,
+            head_dim: 64,
+            capacity: limit,
+        };
+        let cols = shape.kv_heads * shape.head_dim;
+        for (direction, step) in [(1.0, 0.125), (-1.0, 0.125), (1.0, 0.015625)] {
+            for precision in [Precision::Full, Precision::Half, Precision::Byte] {
+                let mut on_cpu = Cpu.layer_cache(shape, limit, precision).unwrap();
+                let mut on_gpu = gpu.layer_cache(shape, limit, precision).unwrap();
+                for first in [0, tokens, 2 * tokens] {
+                    // A position's score is 8 * step times its number.
+                    let q = vec![direction; tokens * heads * shape.head_dim];
+                    let k = (0..tokens * cols).map(|i| (first + i / cols) as f32 * step);
+                    let k: Vec<f32> = k.collect();
+                    let v = noise(tokens * cols, first as u64);
+                    Cpu.store(&k, &v, &mut on_cpu, first).unwrap();
+                    let expected = Cpu.attention(&q, heads, &on_cpu, first).unwrap();
+                    let q = gpu.tensor(q, heads * shape.head_dim).unwrap();
+                    let [k, v] = [k, v].map(|x| gpu.tensor(x, cols).unwrap());
+                    gpu.store(&k, &v, &mut on_gpu, first).unwrap();
+                    let actual = gpu.attention(&q, heads, &on_gpu, first).unwrap();
+                    let difference = difference(&gpu.read(&actual).unwrap(), &expected);
+                    println!("{direction} x {step}, {precision:?}, at {first}: {difference:e}");
+                    assert!(difference <= 1e-4);
                 }
             }
         }

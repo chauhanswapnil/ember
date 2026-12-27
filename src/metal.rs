@@ -19,8 +19,8 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice,
-    MTLLibrary, MTLResourceOptions, MTLSize,
+    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDataType,
+    MTLDevice, MTLFunctionConstantValues, MTLLibrary, MTLResourceOptions, MTLSize,
 };
 
 use crate::backend::{Backend, CacheShape, Precision};
@@ -44,6 +44,9 @@ const ROW_MULTIPLE: usize = 16;
 /// memory, and the limit is 32 KB.
 const ATTENTION_SIMDGROUPS: usize = 56;
 
+/// SIMD-groups in a threadgroup of `attend_batch`. Each pair computes 8 tokens.
+const BATCH_SIMDGROUPS: usize = 8;
+
 /// Metal allows 1,024 threads in a threadgroup.
 const MAX_SIMDGROUPS: usize = 32;
 
@@ -51,32 +54,29 @@ const MAX_SIMDGROUPS: usize = 32;
 /// pass to be recorded.
 const KERNELS_PER_COMMAND_BUFFER: usize = 128;
 
-const KERNELS: [&str; 19] = [
-    "linear_one_bf16",
-    "linear_one_affine_f16",
-    "linear_one_affine_bf16",
-    "linear_batch_bf16",
-    "linear_batch_affine_f16",
-    "linear_batch_affine_bf16",
-    "add",
-    "silu_gate",
-    "rms_norm",
-    "prepare_heads",
-    "store_cache_half",
-    "store_cache_float",
-    "store_cache_byte",
-    "attend_one_half",
-    "attend_one_float",
-    "attend_one_byte",
-    "attend_batch_half",
-    "attend_batch_float",
-    "attend_batch_byte",
-];
+/// Names a kernel in `kernels.metal`, prepared for one size if it needs that.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Kernel {
+    name: &'static str,
+    head_dim: Option<usize>,
+}
+
+impl From<&'static str> for Kernel {
+    fn from(name: &'static str) -> Self {
+        Kernel {
+            name,
+            head_dim: None,
+        }
+    }
+}
 
 pub struct Metal {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    pipelines: HashMap<&'static str, Pipeline>,
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    /// Kernels that have been prepared. Each takes memory, so only what the model
+    /// uses is here.
+    pipelines: RefCell<HashMap<Kernel, Pipeline>>,
     /// Mapped files that the GPU can read, with the buffer that covers each.
     files: RefCell<Vec<(Arc<Mmap>, Buffer)>>,
     pool: Rc<Pool>,
@@ -185,7 +185,7 @@ struct AttentionParams {
 
 /// A kernel with its arguments, ready to be recorded.
 struct Dispatch<'a, P> {
-    kernel: &'static str,
+    kernel: Kernel,
     /// Goes to buffer 0, and `buffers` follow it.
     params: Option<&'a P>,
     /// With offsets in bytes.
@@ -222,30 +222,60 @@ impl Metal {
         let library = device
             .newLibraryWithSource_options_error(&source, None)
             .map_err(|e| Error::new(format!("cannot compile the Metal kernels: {e}")))?;
-        let mut pipelines = HashMap::new();
-        for name in KERNELS {
-            let pipeline = library
-                .newFunctionWithName(&NSString::from_str(name))
-                .ok_or_else(|| Error::new(format!("there is no Metal kernel {name}")))
-                .and_then(|function| {
-                    device
-                        .newComputePipelineStateWithFunction_error(&function)
-                        .map_err(|e| Error::new(format!("cannot prepare {name}: {e}")))
-                })?;
-            if pipeline.threadExecutionWidth() != LANES {
-                bail!("{name} needs a GPU with {LANES} lanes per SIMD-group");
-            }
-            pipelines.insert(name, pipeline);
-        }
-        Ok(Metal {
+        let metal = Metal {
             device,
             queue,
-            pipelines,
+            library,
+            pipelines: RefCell::default(),
             files: RefCell::default(),
             pool: Rc::default(),
             work: RefCell::default(),
             profile,
-        })
+        };
+        for name in ["add", "silu_gate", "rms_norm", "prepare_heads"] {
+            metal.prepare(name.into())?;
+        }
+        Ok(metal)
+    }
+
+    /// Compiles a kernel for this GPU, unless that has been done.
+    fn prepare(&self, kernel: Kernel) -> Result<()> {
+        let mut pipelines = self.pipelines.borrow_mut();
+        if pipelines.contains_key(&kernel) {
+            return Ok(());
+        }
+        let Kernel { name, head_dim } = kernel;
+        let ns_name = NSString::from_str(name);
+        let function = match head_dim {
+            None => self
+                .library
+                .newFunctionWithName(&ns_name)
+                .ok_or_else(|| Error::new(format!("there is no Metal kernel {name}")))?,
+            Some(head_dim) => {
+                let constants = MTLFunctionConstantValues::new();
+                let head_dim = head_dim as u32;
+                // SAFETY: the value has the type that is given, and Metal copies it.
+                unsafe {
+                    constants.setConstantValue_type_atIndex(
+                        NonNull::from(&head_dim).cast(),
+                        MTLDataType::UInt,
+                        0,
+                    );
+                }
+                self.library
+                    .newFunctionWithName_constantValues_error(&ns_name, &constants)
+                    .map_err(|e| Error::new(format!("cannot specialise {name}: {e}")))?
+            }
+        };
+        let pipeline = self
+            .device
+            .newComputePipelineStateWithFunction_error(&function)
+            .map_err(|e| Error::new(format!("cannot prepare {name}: {e}")))?;
+        if pipeline.threadExecutionWidth() != LANES {
+            bail!("{name} needs a GPU with {LANES} lanes per SIMD-group");
+        }
+        pipelines.insert(kernel, pipeline);
+        Ok(())
     }
 
     /// Takes what was measured so far. Empty unless made by [`Metal::profiled`].
@@ -383,9 +413,13 @@ impl Metal {
             assert!(
                 dispatch.scratch.iter().sum::<usize>() <= self.device.maxThreadgroupMemoryLength(),
                 "{} asks for too much threadgroup memory",
-                dispatch.kernel
+                dispatch.kernel.name
             );
-            encode(&encoder, &self.pipelines[dispatch.kernel], &dispatch);
+            encode(
+                &encoder,
+                &self.pipelines.borrow()[&dispatch.kernel],
+                &dispatch,
+            );
             work.kernels += 1;
             if work.kernels == KERNELS_PER_COMMAND_BUFFER {
                 work.submit();
@@ -393,7 +427,7 @@ impl Metal {
             if let Some(profile) = &self.profile {
                 let seconds = work.finish()?;
                 let mut profile = profile.borrow_mut();
-                let entry = profile.entry(dispatch.kernel).or_default();
+                let entry = profile.entry(dispatch.kernel.name).or_default();
                 entry.0 += 1;
                 entry.1 += seconds;
             }
@@ -496,6 +530,40 @@ fn write(buffer: &Buffer, values: &[f32]) {
     unsafe {
         let to = buffer.contents().cast::<f32>().as_ptr();
         std::ptr::copy_nonoverlapping(values.as_ptr(), to, values.len());
+    }
+}
+
+/// What stores new keys and values, and what attends with one token and with many.
+fn attention_kernels(head_dim: usize, precision: Precision) -> [Kernel; 3] {
+    let [store, one, batch] = match precision {
+        Precision::Half => ["store_cache_half", "attend_one_half", "attend_batch_half"],
+        Precision::Full => [
+            "store_cache_float",
+            "attend_one_float",
+            "attend_batch_float",
+        ],
+        Precision::Byte => ["store_cache_byte", "attend_one_byte", "attend_batch_byte"],
+    };
+    let batch = Kernel {
+        name: batch,
+        head_dim: Some(head_dim),
+    };
+    [store.into(), one.into(), batch]
+}
+
+fn attention_params(
+    cache: &LayerCache,
+    heads: usize,
+    first_position: usize,
+    tokens: usize,
+) -> AttentionParams {
+    AttentionParams {
+        heads: heads as u32,
+        kv_heads: cache.shape.kv_heads as u32,
+        head_dim: cache.shape.head_dim as u32,
+        capacity: cache.shape.capacity as u32,
+        first_position: first_position as u32,
+        tokens: tokens as u32,
     }
 }
 
@@ -602,6 +670,8 @@ impl Backend for Metal {
                 (affine.group, buffers, kernels)
             }
         };
+        self.prepare(kernels.one.into())?;
+        self.prepare(kernels.batch.into())?;
         Ok(Matrix {
             rows,
             cols,
@@ -635,6 +705,9 @@ impl Backend for Metal {
                 "the Metal backend supports up to 128 values per head, not {}",
                 shape.head_dim
             );
+        }
+        for kernel in attention_kernels(shape.head_dim, precision) {
+            self.prepare(kernel)?;
         }
         let shape = whole_blocks(shape);
         let most = whole_blocks(CacheShape {
@@ -727,7 +800,7 @@ impl Backend for Metal {
             }
         };
         self.record(Dispatch {
-            kernel,
+            kernel: kernel.into(),
             params: Some(&MatrixSize {
                 rows: weights.rows as u32,
                 cols: weights.cols as u32,
@@ -751,7 +824,7 @@ impl Backend for Metal {
         assert_eq!(x.cols, weight.len);
         let out = self.new_tensor(x.rows, x.cols)?;
         self.record(Dispatch {
-            kernel: "rms_norm",
+            kernel: "rms_norm".into(),
             params: Some(&NormParams {
                 dim: weight.len as u32,
                 eps,
@@ -776,7 +849,7 @@ impl Backend for Metal {
     ) -> Result<Tensor> {
         assert_eq!((rotation.rows, rotation.cols), (x.rows, weight.len));
         self.record(Dispatch {
-            kernel: "prepare_heads",
+            kernel: "prepare_heads".into(),
             params: Some(&NormParams {
                 dim: weight.len as u32,
                 eps,
@@ -792,50 +865,26 @@ impl Backend for Metal {
         Ok(x)
     }
 
-    fn attention(
+    fn store(
         &self,
-        queries: &Tensor,
         keys: &Tensor,
         values: &Tensor,
         cache: &mut LayerCache,
         first_position: usize,
-    ) -> Result<Tensor> {
+    ) -> Result<()> {
         let CacheShape {
             kv_heads,
             head_dim,
             capacity,
         } = cache.shape;
-        let (tokens, heads) = (queries.rows, queries.cols / head_dim);
-        if heads > 4 * kv_heads {
-            bail!("the Metal backend supports up to 4 heads per key-value head");
-        }
+        let tokens = keys.rows;
         assert!(first_position + tokens <= capacity);
-        assert_eq!((keys.rows, keys.cols), (tokens, kv_heads * head_dim));
-        assert_eq!((values.rows, values.cols), (tokens, kv_heads * head_dim));
-        let [store, one, batch] = match cache.precision {
-            Precision::Half => ["store_cache_half", "attend_one_half", "attend_batch_half"],
-            Precision::Full => [
-                "store_cache_float",
-                "attend_one_float",
-                "attend_batch_float",
-            ],
-            Precision::Byte => ["store_cache_byte", "attend_one_byte", "attend_batch_byte"],
-        };
-        let store_grid = match cache.precision {
-            Precision::Byte => Grid::Groups([kv_heads, tokens, 1], 1),
-            _ => Grid::Threads([head_dim / 4, kv_heads, tokens]),
-        };
-        let params = AttentionParams {
-            heads: heads as u32,
-            kv_heads: kv_heads as u32,
-            head_dim: head_dim as u32,
-            capacity: capacity as u32,
-            first_position: first_position as u32,
-            tokens: tokens as u32,
-        };
+        assert_eq!(keys.cols, kv_heads * head_dim);
+        assert_eq!((values.rows, values.cols), (tokens, keys.cols));
+        let [store, ..] = attention_kernels(head_dim, cache.precision);
         self.record(Dispatch {
             kernel: store,
-            params: Some(&params),
+            params: Some(&attention_params(cache, kv_heads, first_position, tokens)),
             buffers: &[
                 (&keys.buffer, keys.offset),
                 (&values.buffer, values.offset),
@@ -843,8 +892,32 @@ impl Backend for Metal {
                 (&cache.values.buffer, 0),
             ],
             scratch: &[],
-            grid: store_grid,
-        })?;
+            grid: match cache.precision {
+                Precision::Byte => Grid::Groups([kv_heads, tokens, 1], 1),
+                _ => Grid::Threads([head_dim / 4, kv_heads, tokens]),
+            },
+        })
+    }
+
+    fn attention(
+        &self,
+        queries: &Tensor,
+        heads: usize,
+        cache: &LayerCache,
+        first_position: usize,
+    ) -> Result<Tensor> {
+        let CacheShape {
+            kv_heads,
+            head_dim,
+            capacity,
+        } = cache.shape;
+        let tokens = queries.rows;
+        if heads > 4 * kv_heads {
+            bail!("the Metal backend supports up to 4 heads per key-value head");
+        }
+        assert!(first_position + tokens <= capacity);
+        assert_eq!(queries.cols, heads * head_dim);
+        let [_, one, batch] = attention_kernels(head_dim, cache.precision);
 
         let out = self.new_tensor(tokens, queries.cols)?;
         let head_bytes = head_dim * size_of::<f32>();
@@ -857,15 +930,22 @@ impl Backend for Metal {
             ];
             (one, scratch, Grid::Groups([kv_heads, 1, 1], simdgroups))
         } else {
-            // 32 keys or values. For each token, its scores for them, the highest
-            // score and the total weight.
-            let scratch = [32 * head_bytes, 64 * (32 + 2) * size_of::<f32>()];
-            let groups = [heads, tokens.div_ceil(64), 1];
-            (batch, scratch, Grid::Groups(groups, 4))
+            // 32 keys or values. For each SIMD-group, the scores of 8 tokens, and for
+            // each pair of them an 8x8 matrix.
+            let number = match cache.precision {
+                Precision::Full => size_of::<f32>(),
+                Precision::Half | Precision::Byte => size_of::<u16>(),
+            };
+            let scratch = [
+                32 * head_dim * number,
+                (BATCH_SIMDGROUPS * 8 * 32 + BATCH_SIMDGROUPS / 2 * 64) * size_of::<f32>(),
+            ];
+            let groups = [heads, tokens.div_ceil(BATCH_SIMDGROUPS / 2 * 8), 1];
+            (batch, scratch, Grid::Groups(groups, BATCH_SIMDGROUPS))
         };
         self.record(Dispatch {
             kernel,
-            params: Some(&params),
+            params: Some(&attention_params(cache, heads, first_position, tokens)),
             buffers: &[
                 (&queries.buffer, queries.offset),
                 (&cache.keys.buffer, 0),
@@ -894,7 +974,7 @@ impl Metal {
         assert_eq!((x.rows, x.cols), (y.rows, y.cols));
         let out = self.new_tensor(x.rows, x.cols)?;
         self.record(Dispatch::<()> {
-            kernel,
+            kernel: kernel.into(),
             params: None,
             buffers: &[
                 (&x.buffer, x.offset),

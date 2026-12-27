@@ -1,5 +1,6 @@
 //! The Qwen3 model: what to compute, in terms of the operations of a [`Backend`].
 
+use std::ops::Range;
 use std::path::Path;
 
 use crate::backend::{Backend, CacheShape, Precision};
@@ -7,7 +8,7 @@ use crate::cache::{KvCache, capacity_for};
 use crate::config::Config;
 use crate::cpu::Cpu;
 use crate::error::{Result, bail};
-use crate::ops::rotation;
+use crate::ops;
 use crate::safetensors::SafeTensors;
 use crate::tensor::Matrix;
 
@@ -16,6 +17,14 @@ use crate::tensor::Matrix;
 pub enum Logits {
     Last,
     All,
+}
+
+/// Which rows of a batch something is needed for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rows {
+    All,
+    Last,
+    None,
 }
 
 /// Names what a weight matrix is multiplied with. Matrices with the same input
@@ -245,38 +254,64 @@ impl<B: Backend> Model<B> {
         let mut out = Vec::new();
         let batches = tokens.len().div_ceil(batch);
         for (i, tokens) in tokens.chunks(batch).enumerate() {
-            let hidden = self.hidden_states(&mut pass, tokens, cache)?;
-            if logits == Logits::All {
+            let wanted = match logits {
+                Logits::All => Rows::All,
+                Logits::Last if i + 1 == batches => Rows::Last,
+                Logits::Last => Rows::None,
+            };
+            if let Some(hidden) = self.hidden_states(&mut pass, tokens, cache, wanted)? {
                 out.extend(self.logits(&mut pass, &hidden)?);
-            } else if i + 1 == batches {
-                let last = self.backend.last_row(hidden, self.config.hidden_size);
-                out = self.logits(&mut pass, &last)?;
             }
         }
         Ok(out)
     }
 
-    /// Runs every layer on one batch and advances the cache.
+    /// Runs every layer on one batch and advances the cache. Returns the `wanted`
+    /// rows of the last layer's output.
     fn hidden_states(
         &self,
         pass: &mut Pass<B>,
         tokens: &[u32],
         cache: &mut KvCache<B>,
-    ) -> Result<B::Tensor> {
+        wanted: Rows,
+    ) -> Result<Option<B::Tensor>> {
         let config = &self.config;
         let mut x = vec![0.0; tokens.len() * config.hidden_size];
         for (token, x) in tokens.iter().zip(x.chunks_exact_mut(config.hidden_size)) {
             self.embeddings.read_row(*token as usize, x);
         }
         let mut x = self.backend.tensor(x, config.hidden_size)?;
-        let rotation = rotation(config.rope_theta, config.head_dim, cache.len, tokens.len());
+        let rotation = ops::rotation(config.rope_theta, config.head_dim, cache.len, tokens.len());
         let rotation = self.backend.tensor(rotation, config.head_dim)?;
-        for (i, (layer, cached)) in self.layers.iter().zip(&mut cache.layers).enumerate() {
-            x = layer.attend(pass, i, x, &rotation, cached, cache.len)?;
-            x = layer.feed_forward(pass, i, x)?;
+        let positions = cache.len..cache.len + tokens.len();
+        let (last, earlier) = self.layers.split_last().expect("a model has layers");
+        let (last_cached, earlier_cached) = cache.layers.split_last_mut().expect("as many");
+        for (i, (layer, cached)) in earlier.iter().zip(earlier_cached).enumerate() {
+            let rows = Rows::All;
+            x = layer
+                .run(pass, i, x, &rotation, cached, positions.clone(), rows)?
+                .expect("all rows were asked for");
         }
-        cache.len += tokens.len();
-        Ok(x)
+        // Nothing reads the rows that are left out here, except an observer.
+        let rows = match pass.observer {
+            Some(_) => Rows::All,
+            None => wanted,
+        };
+        let x = last.run(
+            pass,
+            earlier.len(),
+            x,
+            &rotation,
+            last_cached,
+            positions.clone(),
+            rows,
+        )?;
+        cache.len = positions.end;
+        Ok(match (x, wanted) {
+            (Some(x), Rows::Last) => Some(self.backend.last_row(x, config.hidden_size)),
+            (_, Rows::None) => None,
+            (x, _) => x,
+        })
     }
 
     fn logits(&self, pass: &mut Pass<B>, x: &B::Tensor) -> Result<Vec<f32>> {
@@ -334,29 +369,49 @@ impl<B: Backend> Layer<B> {
         })
     }
 
-    fn attend(
+    /// Adds a batch to the cache and returns the layer's output for some of its rows.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
         &self,
         pass: &mut Pass<B>,
         index: usize,
         x: B::Tensor,
         rotation: &B::Tensor,
         cache: &mut B::LayerCache,
-        first_position: usize,
-    ) -> Result<B::Tensor> {
+        positions: Range<usize>,
+        rows: Rows,
+    ) -> Result<Option<B::Tensor>> {
         let (backend, config, eps) = (pass.backend, pass.config, pass.config.norm_eps);
         let h = backend.rms_norm(&x, &self.attention_norm, eps)?;
         pass.observe(Input::Attention(index), config.hidden_size, &h)?;
 
-        let queries = backend.linear(&self.query, &h)?;
-        let queries = backend.prepare_heads(queries, &self.query_norm, eps, rotation)?;
         let keys = backend.linear(&self.key, &h)?;
         let keys = backend.prepare_heads(keys, &self.key_norm, eps, rotation)?;
         let values = backend.linear(&self.value, &h)?;
+        backend.store(&keys, &values, cache, positions.start)?;
+        drop((keys, values));
 
-        let attended = backend.attention(&queries, &keys, &values, cache, first_position)?;
+        let prepare = |h, rotation| {
+            let queries = backend.linear(&self.query, h)?;
+            backend.prepare_heads(queries, &self.query_norm, eps, rotation)
+        };
+        let (x, queries, first_position) = match rows {
+            Rows::None => return Ok(None),
+            Rows::All => (x, prepare(&h, rotation)?, positions.start),
+            Rows::Last => {
+                let position = positions.end - 1;
+                let angles = ops::rotation(config.rope_theta, config.head_dim, position, 1);
+                let angles = backend.tensor(angles, config.head_dim)?;
+                let h = backend.last_row(h, config.hidden_size);
+                let x = backend.last_row(x, config.hidden_size);
+                (x, prepare(&h, &angles)?, position)
+            }
+        };
+        let attended = backend.attention(&queries, config.heads, cache, first_position)?;
         let cols = config.heads * config.head_dim;
         pass.observe(Input::AttentionOutput(index), cols, &attended)?;
-        backend.add(x, &backend.linear(&self.attention_output, &attended)?)
+        let x = backend.add(x, &backend.linear(&self.attention_output, &attended)?)?;
+        self.feed_forward(pass, index, x).map(Some)
     }
 
     fn feed_forward(&self, pass: &mut Pass<B>, index: usize, x: B::Tensor) -> Result<B::Tensor> {

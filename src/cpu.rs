@@ -120,19 +120,34 @@ impl Backend for Cpu {
         Ok(x)
     }
 
-    fn attention(
+    fn store(
         &self,
-        queries: &Vec<f32>,
         keys: &Vec<f32>,
         values: &Vec<f32>,
         cache: &mut LayerCache,
         first_position: usize,
+    ) -> Result<()> {
+        let shape = cache.shape;
+        match &mut cache.storage {
+            Storage::Half(cached) => cached.store(shape, first_position, keys, values),
+            Storage::Full(cached) => cached.store(shape, first_position, keys, values),
+            Storage::Byte(cached) => cached.store(shape, first_position, keys, values),
+        }
+        Ok(())
+    }
+
+    fn attention(
+        &self,
+        queries: &Vec<f32>,
+        heads: usize,
+        cache: &LayerCache,
+        first_position: usize,
     ) -> Result<Vec<f32>> {
         let shape = cache.shape;
-        Ok(match &mut cache.storage {
-            Storage::Half(cached) => cached.attend(shape, first_position, queries, keys, values),
-            Storage::Full(cached) => cached.attend(shape, first_position, queries, keys, values),
-            Storage::Byte(cached) => cached.attend(shape, first_position, queries, keys, values),
+        Ok(match &cache.storage {
+            Storage::Half(cached) => cached.attend(shape, first_position, queries, heads),
+            Storage::Full(cached) => cached.attend(shape, first_position, queries, heads),
+            Storage::Byte(cached) => cached.attend(shape, first_position, queries, heads),
         })
     }
 
@@ -172,14 +187,7 @@ impl<T: Stored> Values<T> {
         Ok(())
     }
 
-    fn attend(
-        &mut self,
-        shape: CacheShape,
-        first_position: usize,
-        queries: &[f32],
-        keys: &[f32],
-        values: &[f32],
-    ) -> Vec<f32> {
+    fn store(&mut self, shape: CacheShape, first_position: usize, keys: &[f32], values: &[f32]) {
         let dim = shape.head_dim;
         let row_len = T::row_len(dim);
         for (from, to) in [(keys, &mut self.keys), (values, &mut self.values)] {
@@ -191,13 +199,22 @@ impl<T: Stored> Values<T> {
                 T::write(&mut to[start..][..row_len], row);
             }
         }
+    }
+
+    fn attend(
+        &self,
+        shape: CacheShape,
+        first_position: usize,
+        queries: &[f32],
+        heads: usize,
+    ) -> Vec<f32> {
+        let dim = shape.head_dim;
         let cached = KeysValues {
             keys: &self.keys,
             values: &self.values,
             kv_heads: shape.kv_heads,
             capacity: shape.capacity,
         };
-        let heads = shape.kv_heads * queries.len() / keys.len();
         let mut out = vec![0.0; queries.len()];
         ops::attention(queries, &cached, first_position, heads, dim, &mut out);
         out

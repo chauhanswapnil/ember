@@ -26,9 +26,9 @@ fn the_footprint_includes_the_cache() {
     metal.grow_cache(&mut cache, capacity, 0).unwrap();
     let cols = kv_heads * head_dim;
     let row = || metal.tensor(vec![1.0; 2 * cols], cols).unwrap();
-    let out = metal
-        .attention(&row(), &row(), &row(), &mut cache, capacity - 2)
-        .unwrap();
+    let first = capacity - 2;
+    metal.store(&row(), &row(), &mut cache, first).unwrap();
+    let out = metal.attention(&row(), kv_heads, &cache, first).unwrap();
     metal.read(&out).unwrap();
 
     let after = footprint();
