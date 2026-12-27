@@ -147,6 +147,11 @@ template <typename Weights>
     }
 }
 
+// SIMD-groups in a threadgroup of `linear_batch`, and columns that it expands at a
+// time. The host has the same two.
+constant uint LINEAR_SIMDGROUPS = 4;
+constant uint LINEAR_COLS = 32;
+
 // Many tokens. A threadgroup of four SIMD-groups computes 64 outputs for 32
 // tokens, and each SIMD-group a quarter of that. The weights are expanded into
 // threadgroup memory, 32 columns at a time, and used by all four. They go there as
@@ -165,12 +170,12 @@ template <typename Weights>
                              uint thread_index [[thread_index_in_threadgroup]],
                              uint simdgroup [[simdgroup_index_in_threadgroup]],
                              uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint COLS = 32;
+    constexpr uint COLS = LINEAR_COLS, TOKENS = LINEAR_SIMDGROUPS * 8;
+    constexpr uint CHUNKS = COLS / 16, THREADS = LINEAR_SIMDGROUPS * LANES;
     Weights matrix(weights, scales, biases, size);
     uint group_row = threadgroup_index.x * 64;
-    uint my_row = thread_index / 2;
     uint first_row = simdgroup % 2 * 32;
-    uint first_token = threadgroup_index.y * 32 + simdgroup / 2 * 16;
+    uint first_token = threadgroup_index.y * TOKENS + simdgroup / 2 * 16;
     bool has_tokens = first_token < size.tokens;
 
     simdgroup_float8x8 sums[2][4];
@@ -182,23 +187,30 @@ template <typename Weights>
 
     for (uint col = 0; col < size.cols; col += COLS) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        float4 values[4] = {0, 0, 0, 0};
-        if (group_row + my_row < size.rows) {
-            matrix.read(group_row + my_row, col / 16 + thread_index % 2, values);
+        for (uint i = thread_index; i < 64 * CHUNKS; i += THREADS) {
+            uint row = i / CHUNKS, chunk = i % CHUNKS;
+            float4 values[4] = {0, 0, 0, 0};
+            if (group_row + row < size.rows && col + chunk * 16 < size.cols) {
+                matrix.read(group_row + row, col / 16 + chunk, values);
+            }
+            uint first_block = chunk * 16 + row / 8;
+#pragma unroll
+            for (uint j = 0; j < 16; j++) {
+                expanded[(first_block + j / 8 * 8) * 64 + j % 8 * 8 + row % 8] = values[j / 4][j % 4];
+            }
         }
-        uint first_block = thread_index % 2 * 16 + my_row / 8;
-        for (uint i = 0; i < 16; i++) {
-            expanded[(first_block + i / 8 * 8) * 64 + i % 8 * 8 + my_row % 8] = values[i / 4][i % 4];
+        // The same for x, without transposing.
+        for (uint i = thread_index; i < TOKENS * COLS / 8; i += THREADS) {
+            uint my_token = i / (COLS / 8), block = i % (COLS / 8);
+            uint token = threadgroup_index.y * TOKENS + my_token;
+            threadgroup float4 *to = (threadgroup float4 *)inputs +
+                                     ((block * TOKENS / 8 + my_token / 8) * 8 + my_token % 8) * 2;
+            device const float4 *from =
+                (device const float4 *)(x + token * size.cols + col + block * 8);
+            bool used = token < size.tokens && col + block * 8 < size.cols;
+            to[0] = used ? from[0] : float4(0);
+            to[1] = used ? from[1] : float4(0);
         }
-        // The same for x, without transposing: 4 blocks for each 8 columns.
-        uint my_token = thread_index / 4, my_col = thread_index % 4 * 8;
-        uint token = threadgroup_index.y * 32 + my_token;
-        threadgroup float4 *to =
-            (threadgroup float4 *)inputs + ((my_col / 2 + my_token / 8) * 8 + my_token % 8) * 2;
-        device const float4 *from =
-            (device const float4 *)(x + token * size.cols + col + my_col);
-        to[0] = token < size.tokens ? from[0] : float4(0);
-        to[1] = token < size.tokens ? from[1] : float4(0);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         if (!has_tokens) {
@@ -213,7 +225,7 @@ template <typename Weights>
                 simdgroup_load(w[r], expanded + (c + first_row / 8 + r) * 64);
             }
             for (uint t = 0; t < 2; t++) {
-                simdgroup_load(in[t], inputs + (c / 2 + simdgroup / 2 * 2 + t) * 64);
+                simdgroup_load(in[t], inputs + (c * TOKENS / 64 + simdgroup / 2 * 2 + t) * 64);
             }
             simdgroup_barrier(mem_flags::mem_none);
             for (uint t = 0; t < 2; t++) {
