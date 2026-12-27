@@ -60,15 +60,23 @@ pub trait Backend {
         rotation: &Self::Tensor,
     ) -> Result<Self::Tensor>;
 
-    /// Adds the keys and values to the cache at `first_position`, then lets each
-    /// query attend to its own position and all earlier ones. A row of `queries`
+    /// Puts the keys and values in the cache, from `first_position` on.
+    fn store(
+        &self,
+        keys: &Self::Tensor,
+        values: &Self::Tensor,
+        cache: &mut Self::LayerCache,
+        first_position: usize,
+    ) -> Result<()>;
+
+    /// Lets each query attend to its own position and all earlier ones, which must
+    /// be in the cache. The first row of `queries` is at `first_position`, and a row
     /// holds one or more heads for every key-value head.
     fn attention(
         &self,
         queries: &Self::Tensor,
-        keys: &Self::Tensor,
-        values: &Self::Tensor,
-        cache: &mut Self::LayerCache,
+        heads: usize,
+        cache: &Self::LayerCache,
         first_position: usize,
     ) -> Result<Self::Tensor>;
 
@@ -86,9 +94,10 @@ pub struct CacheShape {
 }
 
 impl CacheShape {
-    /// How many numbers the keys hold, and again the values.
-    pub fn values(self) -> usize {
-        self.kv_heads * self.capacity * self.head_dim
+    /// How many rows the keys have, and again the values. A row is what one head
+    /// keeps of one position.
+    pub fn rows(self) -> usize {
+        self.kv_heads * self.capacity
     }
 }
 
@@ -99,4 +108,6 @@ pub enum Precision {
     Half,
     /// 32-bit floats, for comparison with a 32-bit reference.
     Full,
+    /// 8-bit whole numbers and a 32-bit scale for each row.
+    Byte,
 }

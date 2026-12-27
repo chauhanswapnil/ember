@@ -1,5 +1,6 @@
 //! The Qwen3 model: what to compute, in terms of the operations of a [`Backend`].
 
+use std::ops::Range;
 use std::path::Path;
 
 use crate::backend::{Backend, CacheShape, Precision};
@@ -7,7 +8,7 @@ use crate::cache::{KvCache, capacity_for};
 use crate::config::Config;
 use crate::cpu::Cpu;
 use crate::error::{Result, bail};
-use crate::ops::rotation;
+use crate::ops;
 use crate::safetensors::SafeTensors;
 use crate::tensor::Matrix;
 
@@ -16,6 +17,14 @@ use crate::tensor::Matrix;
 pub enum Logits {
     Last,
     All,
+}
+
+/// Which rows of a batch something is needed for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rows {
+    All,
+    Last,
+    None,
 }
 
 /// Names what a weight matrix is multiplied with. Matrices with the same input
@@ -95,9 +104,11 @@ impl Model {
         all
     }
 
-    /// Every normalisation weight with its full name in the checkpoint.
-    pub fn vectors(&self) -> Vec<(String, &[f32])> {
-        let mut all = vec![("model.norm.weight".to_owned(), self.norm.as_slice())];
+    /// The full name in the checkpoint and the length of every normalisation
+    /// weight. The model's own copies are not all as they are in the checkpoint:
+    /// see [`balance`].
+    pub fn vectors(&self) -> Vec<(String, usize)> {
+        let mut all = vec![("model.norm.weight".to_owned(), self.norm.len())];
         for (i, layer) in self.layers.iter().enumerate() {
             for (name, vector) in [
                 ("input_layernorm", &layer.attention_norm),
@@ -105,7 +116,7 @@ impl Model {
                 ("self_attn.k_norm", &layer.key_norm),
                 ("post_attention_layernorm", &layer.mlp_norm),
             ] {
-                all.push((format!("model.layers.{i}.{name}.weight"), vector));
+                all.push((format!("model.layers.{i}.{name}.weight"), vector.len()));
             }
         }
         all
@@ -243,38 +254,64 @@ impl<B: Backend> Model<B> {
         let mut out = Vec::new();
         let batches = tokens.len().div_ceil(batch);
         for (i, tokens) in tokens.chunks(batch).enumerate() {
-            let hidden = self.hidden_states(&mut pass, tokens, cache)?;
-            if logits == Logits::All {
+            let wanted = match logits {
+                Logits::All => Rows::All,
+                Logits::Last if i + 1 == batches => Rows::Last,
+                Logits::Last => Rows::None,
+            };
+            if let Some(hidden) = self.hidden_states(&mut pass, tokens, cache, wanted)? {
                 out.extend(self.logits(&mut pass, &hidden)?);
-            } else if i + 1 == batches {
-                let last = self.backend.last_row(hidden, self.config.hidden_size);
-                out = self.logits(&mut pass, &last)?;
             }
         }
         Ok(out)
     }
 
-    /// Runs every layer on one batch and advances the cache.
+    /// Runs every layer on one batch and advances the cache. Returns the `wanted`
+    /// rows of the last layer's output.
     fn hidden_states(
         &self,
         pass: &mut Pass<B>,
         tokens: &[u32],
         cache: &mut KvCache<B>,
-    ) -> Result<B::Tensor> {
+        wanted: Rows,
+    ) -> Result<Option<B::Tensor>> {
         let config = &self.config;
         let mut x = vec![0.0; tokens.len() * config.hidden_size];
         for (token, x) in tokens.iter().zip(x.chunks_exact_mut(config.hidden_size)) {
             self.embeddings.read_row(*token as usize, x);
         }
         let mut x = self.backend.tensor(x, config.hidden_size)?;
-        let rotation = rotation(config.rope_theta, config.head_dim, cache.len, tokens.len());
+        let rotation = ops::rotation(config.rope_theta, config.head_dim, cache.len, tokens.len());
         let rotation = self.backend.tensor(rotation, config.head_dim)?;
-        for (i, (layer, cached)) in self.layers.iter().zip(&mut cache.layers).enumerate() {
-            x = layer.attend(pass, i, x, &rotation, cached, cache.len)?;
-            x = layer.feed_forward(pass, i, x)?;
+        let positions = cache.len..cache.len + tokens.len();
+        let (last, earlier) = self.layers.split_last().expect("a model has layers");
+        let (last_cached, earlier_cached) = cache.layers.split_last_mut().expect("as many");
+        for (i, (layer, cached)) in earlier.iter().zip(earlier_cached).enumerate() {
+            let rows = Rows::All;
+            x = layer
+                .run(pass, i, x, &rotation, cached, positions.clone(), rows)?
+                .expect("all rows were asked for");
         }
-        cache.len += tokens.len();
-        Ok(x)
+        // Nothing reads the rows that are left out here, except an observer.
+        let rows = match pass.observer {
+            Some(_) => Rows::All,
+            None => wanted,
+        };
+        let x = last.run(
+            pass,
+            earlier.len(),
+            x,
+            &rotation,
+            last_cached,
+            positions.clone(),
+            rows,
+        )?;
+        cache.len = positions.end;
+        Ok(match (x, wanted) {
+            (Some(x), Rows::Last) => Some(self.backend.last_row(x, config.hidden_size)),
+            (_, Rows::None) => None,
+            (x, _) => x,
+        })
     }
 
     fn logits(&self, pass: &mut Pass<B>, x: &B::Tensor) -> Result<Vec<f32>> {
@@ -311,16 +348,19 @@ impl<B: Backend> Layer<B> {
             let name = format!("model.layers.{index}.{name}");
             backend.matrix(weights.matrix(&name, rows, cols, config.quantised_group)?)
         };
-        let vector = |name: &str, len| {
-            backend.vector(weights.vector(&format!("model.layers.{index}.{name}.weight"), len)?)
-        };
+        let values =
+            |name: &str, len| weights.vector(&format!("model.layers.{index}.{name}.weight"), len);
+        let vector = |name: &str, len| backend.vector(values(name, len)?);
+        let mut query_norm = values("self_attn.q_norm", config.head_dim)?;
+        let mut key_norm = values("self_attn.k_norm", config.head_dim)?;
+        balance(&mut query_norm, &mut key_norm);
         Ok(Layer {
             attention_norm: vector("input_layernorm", hidden)?,
             query: matrix("self_attn.q_proj", query, hidden)?,
             key: matrix("self_attn.k_proj", key, hidden)?,
             value: matrix("self_attn.v_proj", key, hidden)?,
-            query_norm: vector("self_attn.q_norm", config.head_dim)?,
-            key_norm: vector("self_attn.k_norm", config.head_dim)?,
+            query_norm: backend.vector(query_norm)?,
+            key_norm: backend.vector(key_norm)?,
             attention_output: matrix("self_attn.o_proj", hidden, query)?,
             mlp_norm: vector("post_attention_layernorm", hidden)?,
             gate: matrix("mlp.gate_proj", inner, hidden)?,
@@ -329,29 +369,49 @@ impl<B: Backend> Layer<B> {
         })
     }
 
-    fn attend(
+    /// Adds a batch to the cache and returns the layer's output for some of its rows.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
         &self,
         pass: &mut Pass<B>,
         index: usize,
         x: B::Tensor,
         rotation: &B::Tensor,
         cache: &mut B::LayerCache,
-        first_position: usize,
-    ) -> Result<B::Tensor> {
+        positions: Range<usize>,
+        rows: Rows,
+    ) -> Result<Option<B::Tensor>> {
         let (backend, config, eps) = (pass.backend, pass.config, pass.config.norm_eps);
         let h = backend.rms_norm(&x, &self.attention_norm, eps)?;
         pass.observe(Input::Attention(index), config.hidden_size, &h)?;
 
-        let queries = backend.linear(&self.query, &h)?;
-        let queries = backend.prepare_heads(queries, &self.query_norm, eps, rotation)?;
         let keys = backend.linear(&self.key, &h)?;
         let keys = backend.prepare_heads(keys, &self.key_norm, eps, rotation)?;
         let values = backend.linear(&self.value, &h)?;
+        backend.store(&keys, &values, cache, positions.start)?;
+        drop((keys, values));
 
-        let attended = backend.attention(&queries, &keys, &values, cache, first_position)?;
+        let prepare = |h, rotation| {
+            let queries = backend.linear(&self.query, h)?;
+            backend.prepare_heads(queries, &self.query_norm, eps, rotation)
+        };
+        let (x, queries, first_position) = match rows {
+            Rows::None => return Ok(None),
+            Rows::All => (x, prepare(&h, rotation)?, positions.start),
+            Rows::Last => {
+                let position = positions.end - 1;
+                let angles = ops::rotation(config.rope_theta, config.head_dim, position, 1);
+                let angles = backend.tensor(angles, config.head_dim)?;
+                let h = backend.last_row(h, config.hidden_size);
+                let x = backend.last_row(x, config.hidden_size);
+                (x, prepare(&h, &angles)?, position)
+            }
+        };
+        let attended = backend.attention(&queries, config.heads, cache, first_position)?;
         let cols = config.heads * config.head_dim;
         pass.observe(Input::AttentionOutput(index), cols, &attended)?;
-        backend.add(x, &backend.linear(&self.attention_output, &attended)?)
+        let x = backend.add(x, &backend.linear(&self.attention_output, &attended)?)?;
+        self.feed_forward(pass, index, x).map(Some)
     }
 
     fn feed_forward(&self, pass: &mut Pass<B>, index: usize, x: B::Tensor) -> Result<B::Tensor> {
@@ -363,5 +423,53 @@ impl<B: Backend> Layer<B> {
         let cols = config.intermediate_size;
         pass.observe(Input::FeedForwardOutput(index), cols, &gated)?;
         backend.add(x, &backend.linear(&self.down, &gated)?)
+    }
+}
+
+/// Moves the size of each dimension of the keys over to the queries, for a cache
+/// that stores a key with one scale.
+///
+/// Qwen3 gives a few dimensions of its keys up to 40 times the weight of the rest.
+/// Those would set the scale, and the others would be left with a handful of steps.
+/// Dividing a dimension of the keys and multiplying the same one of the queries by
+/// the same number leaves their products as they were. The two dimensions that are
+/// rotated together have to share a number, and powers of two make it exact: no
+/// result changes unless the cache rounds.
+fn balance(query_norm: &mut [f32], key_norm: &mut [f32]) {
+    let half = key_norm.len() / 2;
+    for i in 0..half {
+        let pair = [i, i + half];
+        let largest = key_norm[i].abs().max(key_norm[i + half].abs());
+        let factor = largest.log2().round().exp2();
+        if factor.is_normal() {
+            for i in pair {
+                key_norm[i] /= factor;
+                query_norm[i] *= factor;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn balancing_keeps_products_and_evens_out_keys() {
+        let queries = [1.5, -0.3, 2.0, 0.7, 1.1, 0.9];
+        let keys = [96.5, 0.4, 0.0, -2.3, 0.1, 0.0];
+        let (mut q, mut k) = (queries, keys);
+        balance(&mut q, &mut k);
+        for i in 0..6 {
+            assert_eq!(q[i] * k[i], queries[i] * keys[i]);
+        }
+        for i in 0..3 {
+            assert_eq!(q[i] / queries[i], q[i + 3] / queries[i + 3], "pair {i}");
+        }
+        for i in 0..2 {
+            let largest = k[i].abs().max(k[i + 3].abs());
+            assert!((0.7..1.42).contains(&largest), "{largest}");
+        }
+        assert_eq!((q[2], k[2]), (2.0, 0.0), "nothing to even out");
     }
 }

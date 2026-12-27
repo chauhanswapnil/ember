@@ -1,5 +1,7 @@
 //! Measures how well a model predicts a text.
 
+use rayon::prelude::*;
+
 use crate::backend::{Backend, Precision};
 use crate::error::{Result, bail};
 use crate::model::{Logits, Model};
@@ -22,12 +24,16 @@ pub fn losses<B: Backend>(
     let mut cache = model.new_cache(window, precision)?;
     for tokens in tokens.chunks_exact(window) {
         cache.truncate(0);
-        let logits = model.forward(&tokens[..window - 1], &mut cache, Logits::All)?;
-        let losses: Vec<f32> = logits
-            .chunks_exact(vocab_size)
-            .zip(&tokens[1..])
-            .map(|(logits, next)| loss(logits, *next as usize))
-            .collect();
+        let mut losses = Vec::with_capacity(window - 1);
+        // One batch at a time, because the logits of a long window would take tens
+        // of gigabytes.
+        for start in (0..window - 1).step_by(B::BATCH) {
+            let end = (start + B::BATCH).min(window - 1);
+            let logits = model.forward(&tokens[start..end], &mut cache, Logits::All)?;
+            let next = &tokens[start + 1..=end];
+            let rows = logits.par_chunks_exact(vocab_size).zip(next);
+            losses.par_extend(rows.map(|(logits, next)| loss(logits, *next as usize)));
+        }
         progress(&losses);
     }
     Ok(())

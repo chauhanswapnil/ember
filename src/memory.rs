@@ -3,11 +3,12 @@
 #[derive(Clone, Copy, Debug)]
 pub struct PeakMemory {
     /// Most physical memory mapped at once, in bytes. Includes the pages of the
-    /// model file that were read.
+    /// model file that the CPU read, but not those that only the GPU read.
     pub resident: u64,
     /// macOS only: the figure Activity Monitor and the system's memory limits
     /// use. Leaves out pages of the model file, because the system can drop
-    /// those without swapping.
+    /// those without swapping, and any other pages that only the GPU has used.
+    /// The Metal backend makes sure that it has none of the latter.
     pub footprint: Option<u64>,
 }
 

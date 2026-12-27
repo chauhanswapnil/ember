@@ -23,12 +23,17 @@ use ember::verify::{Reference, Tolerance};
 /// How far logits of a real model may be apart. How these values were chosen is
 /// in `docs/correctness.md`.
 fn tolerance(exact: bool, precision: Precision) -> Tolerance {
-    let (reference, cache) = match (exact, precision) {
-        (true, _) => (5e-4, 0.0),
-        (false, Precision::Full) => (5e-4, 2e-3),
-        (false, Precision::Half) => (5e-2, 1e-1),
+    let (reference, cache, near_tie) = match (exact, precision) {
+        (true, _) => (5e-4, 0.0, 5e-4),
+        (false, Precision::Full) => (5e-4, 2e-3, 5e-4),
+        (false, Precision::Half) => (5e-2, 1e-1, 5e-2),
+        (false, Precision::Byte) => (3.6, 3.6, 0.25),
     };
-    Tolerance { reference, cache }
+    Tolerance {
+        reference,
+        cache,
+        near_tie,
+    }
 }
 
 const USAGE: &str = "\
@@ -49,8 +54,8 @@ a JSON file on the CPU backend and compares with that. session replays a recorde
 conversation and measures every turn. profile does the same on Metal, one kernel
 at a time, and lists how long each takes.
 
-Every command also takes --threads N. All but quantise take --cache-bits, 16 or
-32: the default is 32 for verify and 16 for the rest. All but quantise and
+Every command also takes --threads N. All but quantise take --cache-bits, 8, 16
+or 32: the default is 32 for verify and 16 for the rest. All but quantise and
 profile take --backend, cpu or metal: the default is cpu.";
 
 /// Calls a function that is generic over the backend with the one asked for.
@@ -194,8 +199,8 @@ fn verify<B: Backend>(backend: B, mut options: Options) -> Result<ExitCode> {
 
     let tolerance = tolerance(B::EXACT, precision);
     println!(
-        "tolerance {:e}, with the cache on and off {:e}",
-        tolerance.reference, tolerance.cache
+        "tolerance {:e}, with the cache on and off {:e}, for near-ties {:e}",
+        tolerance.reference, tolerance.cache, tolerance.near_tie
     );
     let passed = reference.check(&model, &tokenizer, tolerance, precision, |report| {
         println!("{report}")
@@ -406,9 +411,12 @@ impl Options {
 
     fn cache_precision(&mut self, default: usize) -> Result<Precision> {
         match self.number("cache-bits", default)? {
+            8 => Ok(Precision::Byte),
             16 => Ok(Precision::Half),
             32 => Ok(Precision::Full),
-            other => Err(Error::new(format!("--cache-bits is 16 or 32, not {other}"))),
+            other => Err(Error::new(format!(
+                "--cache-bits is 8, 16 or 32, not {other}"
+            ))),
         }
     }
 

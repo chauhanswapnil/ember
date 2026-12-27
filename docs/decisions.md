@@ -29,6 +29,9 @@ Looking up embeddings stays on the CPU. It copies one row per token.
 The source is built into the binary, and the system compiles it. Compiling them
 ahead of time needs Xcode, while the rest only needs the command-line tools.
 
+Only the kernels that a model and its cache use are prepared. `attend_batch` is prepared
+for one head size, which made it 4% faster.
+
 ## Metal reads the weights from the mapped file
 
 The GPU gets a buffer over the file's own pages, so the weights are not copied.
@@ -36,11 +39,21 @@ Files have to be aligned for this, which ours are. Some that MLX writes are not:
 `scripts/align.py` pads their header, once, instead of copying gigabytes of
 weights into memory at every start.
 
-## The KV cache is 16-bit, or 32-bit for checking
+## The KV cache is 16-bit, with 8 bits to save memory and 32 for checking
 
 At 4,096 tokens the cache takes 0.47 GB in 16-bit floats and twice that in 32-bit.
 The 32-bit one stays because the reference uses 32-bit floats throughout, so
 `ember verify` needs it for a tight tolerance.
+
+The 8-bit one roughly halves the memory again, for a [small loss of
+quality](quantisation.md#the-8-bit-cache) and slightly slower replies on Metal, so it is
+a choice (`--cache-bits 8`) and not the default.
+
+- **One scale for each head's key and value.** A score is then one product of whole rows
+  and a multiplication by the scale. Once the keys are balanced, a scale for every 32
+  numbers was no better.
+- **The scale sits at the end of its row.** Growing or cutting back the cache then works
+  as it does for floats, with no second buffer to keep in step.
 
 ## The KV cache grows by 256 positions at a time
 
@@ -64,6 +77,10 @@ therefore grows it once.
   In a 34,000-token session it took 1.5 GB extra instead: macOS counts memory that
   the GPU has just used for some time after it is freed, up to a second, and nothing
   that we tried made it let go sooner.
+- **The CPU writes to every new page first.** Otherwise macOS leaves the pages that only
+  the GPU uses out of the footprint. `ember bench` then reported 162 MB instead of
+  633 MB. It takes no extra memory, because the GPU brings in the whole buffer anyway,
+  and no time that we could measure over a full session.
 - **Cutting the cache back keeps its memory.** In an agent session the next prompt
   usually fills it again.
 
