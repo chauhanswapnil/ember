@@ -906,14 +906,15 @@ impl Backend for Metal {
             ];
             (one, scratch, Grid::Groups([kv_heads, 1, 1], simdgroups))
         } else {
-            // 32 keys or values, and the scores of 8 tokens for each SIMD-group.
+            // 32 keys or values. For each SIMD-group, the scores of 8 tokens, and for
+            // each pair of them an 8x8 matrix.
             let number = match cache.precision {
                 Precision::Full => size_of::<f32>(),
                 Precision::Half | Precision::Byte => size_of::<u16>(),
             };
             let scratch = [
                 32 * head_dim * number,
-                BATCH_SIMDGROUPS * 8 * 32 * size_of::<f32>(),
+                (BATCH_SIMDGROUPS * 8 * 32 + BATCH_SIMDGROUPS / 2 * 64) * size_of::<f32>(),
             ];
             let groups = [heads, tokens.div_ceil(BATCH_SIMDGROUPS / 2 * 8), 1];
             (batch, scratch, Grid::Groups(groups, BATCH_SIMDGROUPS))
