@@ -539,34 +539,33 @@ mod metal {
     /// The whole hybrid model, including going back to a checkpoint.
     #[test]
     fn a_hybrid_model_matches_the_cpu() {
-        for name in ["../tiny-hybrid", "../tiny-hybrid-4bit"] {
-            let cpu = Model::load(&fixture(name)).unwrap();
-            let gpu = Model::load_on(Metal::new().unwrap(), &fixture(name)).unwrap();
-            let tokens = tokens();
-            let mut cache = cpu.new_cache(tokens.len(), Precision::Full).unwrap();
-            let expected = cpu.forward(&tokens, &mut cache, Logits::All).unwrap();
-            let vocab_size = cpu.config().vocab_size;
-            for batch in [1, 2, 3, 7, 32, 33, 150] {
-                let mut cache = gpu.new_cache(tokens.len(), Precision::Full).unwrap();
-                let actual = gpu
-                    .forward_in_batches(&tokens, batch, &mut cache, Logits::All)
-                    .unwrap();
-                let difference = difference(&actual, &expected);
-                println!("{name}, batches of {batch}: {difference:e}");
-                assert!(difference <= HYBRID_TOLERANCE.reference);
-            }
+        let name = "../tiny-hybrid-4bit";
+        let cpu = Model::load(&fixture(name)).unwrap();
+        let gpu = Model::load_on(Metal::new().unwrap(), &fixture(name)).unwrap();
+        let tokens = tokens();
+        let mut cache = cpu.new_cache(tokens.len(), Precision::Full).unwrap();
+        let expected = cpu.forward(&tokens, &mut cache, Logits::All).unwrap();
+        let vocab_size = cpu.config().vocab_size;
+        for batch in [1, 2, 3, 7, 32, 33, 150] {
             let mut cache = gpu.new_cache(tokens.len(), Precision::Full).unwrap();
-            gpu.read_prompt(&tokens[..100], &mut cache).unwrap();
-            gpu.forward(&[7; 20], &mut cache, Logits::Last).unwrap();
-            let kept = cache.truncate(gpu.backend(), 100).unwrap();
-            assert!(kept > 0 && kept < 100);
             let actual = gpu
-                .forward(&tokens[kept..], &mut cache, Logits::All)
+                .forward_in_batches(&tokens, batch, &mut cache, Logits::All)
                 .unwrap();
-            let difference = difference(&actual, &expected[kept * vocab_size..]);
-            println!("{name}, from a checkpoint at {kept}: {difference:e}");
+            let difference = difference(&actual, &expected);
+            println!("batches of {batch}: {difference:e}");
             assert!(difference <= HYBRID_TOLERANCE.reference);
         }
+        let mut cache = gpu.new_cache(tokens.len(), Precision::Full).unwrap();
+        gpu.read_prompt(&tokens[..100], &mut cache).unwrap();
+        gpu.forward(&[7; 20], &mut cache, Logits::Last).unwrap();
+        let kept = cache.truncate(gpu.backend(), 100).unwrap();
+        assert!(kept > 0 && kept < 100);
+        let actual = gpu
+            .forward(&tokens[kept..], &mut cache, Logits::All)
+            .unwrap();
+        let difference = difference(&actual, &expected[kept * vocab_size..]);
+        println!("from a checkpoint at {kept}: {difference:e}");
+        assert!(difference <= HYBRID_TOLERANCE.reference);
     }
 
     /// Repeatable values from -4 to 4.

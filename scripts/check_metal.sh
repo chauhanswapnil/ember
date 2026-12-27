@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 cargo build --release --quiet
 full=models/Qwen3-0.6B
 small=models/Qwen3-0.6B-4bit
+hybrid=models/Qwen3.5-0.8B
 
 failed=0
 check() {
@@ -18,5 +19,8 @@ check --model "$full" --prompts scripts/long_prompt.json
 for bits in 32 16 8; do
     check --model "$small" --prompts scripts/prompts.json --cache-bits $bits
     check --model "$small" --prompts scripts/long_prompt.json --cache-bits $bits
+done
+for bits in 32 16 8; do
+    check --model "$hybrid" --reference tests/fixtures/Qwen3.5-0.8B --cache-bits $bits
 done
 exit $failed
