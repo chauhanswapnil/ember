@@ -114,7 +114,7 @@ A dot product of 128 terms has a spread that grows with the square root of 128. 
 
 </summary>
 
-Nothing. It only sets the length. Later tokens overwrite them. That is what makes undoing wrong guesses in part 6 free.
+Nothing. It only sets the length, and the memory stays taken. Later tokens overwrite them. That is what makes undoing wrong guesses in part 6 free.
 
 </details>
 
@@ -285,6 +285,6 @@ When it clearly earns its place: see the table in `docs/decisions.md`. A thread 
 
 </summary>
 
-No single right answer. A strong one: grow the cache as it fills. It is easy, changes no output, and turns 4 GB on the first turn into 0.1 GB.
+No single right answer. A strong one: store the cache in 8 bits. In a long session nearly all the memory is cache, and this would roughly halve it. It can change the output, so you would have to measure that. Growing the cache as it fills was the easier first step and is done: it helps short chats and the start of long ones, but not the end.
 
 </details>

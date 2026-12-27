@@ -90,8 +90,9 @@ pass is nearly free. New requests join the running batch at every step and
 finished ones leave.</li>
 <li><strong>Paged cache.</strong> The cache is split into blocks, like the memory of an operating
 system, so that no space is reserved for text that never comes. vLLM made this
-known as <em>PagedAttention</em>. Ember's &quot;grow the cache as it fills&quot; is the one-user
-version of this problem.</li>
+known as <em>PagedAttention</em>. Ember has the one-user version of this problem. Its cache
+grows as it fills but stays in one piece per layer, so that kernels need not jump from
+block to block.</li>
 <li><strong>Prefix sharing.</strong> Requests with the same beginning, such as a system prompt, share
 its blocks.</li>
 <li><strong>Splitting prompt and writing</strong> over different machines, because one needs compute

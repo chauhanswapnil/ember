@@ -190,6 +190,8 @@ whole text again. That is the KV cache. It is also most of the memory that grows
 
 - The cache of Qwen3-0.6B takes 28 layers x 8 heads x 128 numbers x 2 (key and
   value) x 2 bytes = 112 KiB per token. How much at 4,096 tokens? At 32,768?
+- Ember takes this memory in steps of 256 tokens, as the cache fills. How much does it
+  take for a prompt of 5 tokens? For one of 1,000?
 - Generating one token reads every weight once: about 373 MB in 4 bits. Apple
   gives 120 GB/s of memory bandwidth for the M4. What is the most tokens per second
   that could ever come out?
@@ -209,6 +211,11 @@ one fact.
 all tokens so far, and in the loop call `cache.truncate(0)` and run all of them.
 The text must stay the same. How does the time per token grow? Use the CPU, where
 the outputs are equal to the last bit.
+
+**Then change** `GROWTH` in `src/cache.rs`, the size of a step, to 8192. Run the session
+below before and after, and compare its `peak MB` column in the first turns and in the last.
+One of the `tiny` tests now fails, because it expects steps of 256. What `ember generate` writes
+must not change. `docs/decisions.md` says why 256, and why the step does not double each time.
 
 **In chat**, look at the line under each reply. The second message only reads what
 is new, and the rest comes from the cache. Agents live or die by this: `ember session` replays a
@@ -379,7 +386,8 @@ averages about four characters per token, so bytes would need about four times a
 token that work is not shared with anything. Unpacking then costs more than the
 smaller read saves. The GPU does the unpacking across thousands of lanes.
 
-**Part 3, by hand.** 4,096 tokens take 0.47 GB and 32,768 take 3.8 GB. 120 GB/s
+**Part 3, by hand.** 4,096 tokens take 0.47 GB and 32,768 take 3.8 GB. A prompt of 5
+tokens gets room for 256, which is 29 MB, and one of 1,000 gets room for 1,024, or 117 MB. 120 GB/s
 divided by 0.373 GB is about 320 tokens per second as an upper limit. Reading the cache
 lowers it further as the context grows.
 

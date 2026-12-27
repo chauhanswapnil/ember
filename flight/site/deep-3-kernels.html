@@ -133,8 +133,10 @@ that fewer sums stay in registers, and working on two heads at once.</p>
 <h2>How the CPU side drives it</h2>
 <p>In <a href="src-metal-rs.html"><code>src/metal.rs</code></a>, <code>record</code> puts kernels in a <em>command buffer</em>. Nothing runs yet. After
 128 kernels, or when somebody calls <code>read</code>, the buffer goes to the GPU, and the CPU
-goes on recording the next one while the GPU works. Only <code>read</code> waits. In a normal
-step that happens once, for the logits.</p>
+goes on recording the next one while the GPU works. Only two
+things wait. <code>read</code> does, which in a normal step happens once, for the logits. And
+<code>grow_cache</code> does, about once every 256 tokens, because it moves keys and values that
+a running kernel may still be using.</p>
 <p><code>profile</code> breaks this on purpose. It waits after each kernel to time it, so its total
 is longer than a real run. Use it for shares and not for speed.</p>
 <p><strong>Try it.</strong> Rewrite the CPU's <code>attention</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a> with the running softmax. Run

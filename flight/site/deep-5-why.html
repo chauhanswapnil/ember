@@ -135,16 +135,29 @@ down saves you from trying it again.</p>
 <p>A recorded agent session of 32 turns and 34,000 tokens (<a href="docs-session-md.html"><code>docs/session.md</code></a>) changed the
 priorities:</p>
 <ul>
-<li><strong>The cache is the memory problem.</strong> It takes 4.1 GB, eleven times the weights.</li>
+<li><strong>The cache is the memory problem.</strong> At the end it takes 3.9 GB, more than ten times
+the weights. At first Ember took all of it before the first turn.</li>
 <li><strong>Reuse is everything.</strong> 88.6% of prompt tokens came from the cache.</li>
 <li><strong>Chat templates can destroy reuse.</strong> Qwen3's template drops old thoughts when the
 user writes again. Everything after the first dropped thought must be read again.
-Four such turns took 43% of all reading time. No kernel work would have shown this.</li>
+Four such turns took 42% of all reading time. No kernel work would have shown this.</li>
 </ul>
 <p><strong>Lesson:</strong> benchmarks of 512 tokens say little about real use.</p>
+<h2>Growing the cache, and a surprise</h2>
+<p>So the first change was to take memory as the cache fills, 256 tokens at a time. The
+footprint after the first turn fell from 4,130 MB to 192 MB. The output is the
+same, and growing takes under 2% of the writing time.</p>
+<p>The obvious way is to allocate a larger buffer, copy, and free the old one, one layer at a
+time. On paper that needs one spare layer. On the Mac the peak <em>rose</em> to 5,719 MB,
+because macOS goes on counting memory that the GPU has just used for up to a second
+after it is freed. The version that stayed reserves <em>addresses</em> for the longest
+conversation, which takes no memory, and makes a longer buffer over the same
+pages each time. <code>grow_cache</code> in <a href="src-metal-rs.html"><code>src/metal.rs</code></a> does this.</p>
+<p>What it does not fix is the end of a long session, which still needs 4.1 GB in all.</p>
+<p><strong>Lesson:</strong> measure the peak on the real machine. The sum on paper left out the system.</p>
 <h2>What comes next</h2>
-<p>In order: grow the cache as it fills, an 8-bit cache, faster prompt attention, and
-reading the shortened conversation while the user is thinking.</p>
+<p>Growing the cache was first on the list and is done. Then, in order: an 8-bit cache, faster
+prompt attention, and reading the shortened conversation while the user is thinking.</p>
 <p><strong>Think about it.</strong> Would you choose the same order? What would you measure to
 argue for another? If only one part of Ember became a library for others to use, which
 would you pick, and what would its functions be? Write half a page before you read

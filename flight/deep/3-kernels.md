@@ -97,8 +97,10 @@ that fewer sums stay in registers, and working on two heads at once.
 
 In `src/metal.rs`, `record` puts kernels in a *command buffer*. Nothing runs yet. After
 128 kernels, or when somebody calls `read`, the buffer goes to the GPU, and the CPU
-goes on recording the next one while the GPU works. Only `read` waits. In a normal
-step that happens once, for the logits.
+goes on recording the next one while the GPU works. Only two
+things wait. `read` does, which in a normal step happens once, for the logits. And
+`grow_cache` does, about once every 256 tokens, because it moves keys and values that
+a running kernel may still be using.
 
 `profile` breaks this on purpose. It waits after each kernel to time it, so its total
 is longer than a real run. Use it for shares and not for speed.

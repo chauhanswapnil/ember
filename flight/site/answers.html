@@ -72,7 +72,8 @@ averages about four characters per token, so bytes would need about four times a
 <p><strong>3.</strong> The CPU expands the 4-bit codes to f32 before it multiplies, and for a single
 token that work is not shared with anything. Unpacking then costs more than the
 smaller read saves. The GPU does the unpacking across thousands of lanes.</p>
-<p><strong>Part 3, by hand.</strong> 4,096 tokens take 0.47 GB and 32,768 take 3.8 GB. 120 GB/s
+<p><strong>Part 3, by hand.</strong> 4,096 tokens take 0.47 GB and 32,768 take 3.8 GB. A prompt of 5
+tokens gets room for 256, which is 29 MB, and one of 1,000 gets room for 1,024, or 117 MB. 120 GB/s
 divided by 0.373 GB is about 320 tokens per second as an upper limit. Reading the cache
 lowers it further as the context grows.</p>
 <p><strong>Part 4.</strong> On this MacBook with 8 windows, full precision scores 27.20 and the 4-bit

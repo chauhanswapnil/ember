@@ -504,6 +504,47 @@ Object.assign(VISUALS, {
     draw();
   },
 
+  grow(box) {
+    const STEP = 256, LIMIT = 8192, gigabytes = tokens => (tokens * 114688 / 1e9).toFixed(2);
+    const row = title => {
+      const name = el(box, "p"), grid = el(box, "div", "grid filling");
+      el(name, "b", "", title);
+      const size = el(name, "span");
+      grid.style.gridTemplateColumns = "repeat(16, 1fr)";
+      return { size, cells: Array.from({ length: LIMIT / STEP }, () => el(grid, "i")) };
+    };
+    const rows = [[row("All at once"), () => LIMIT], [row("As it fills, like Ember"), used => Math.max(STEP, Math.ceil(used / STEP) * STEP)]];
+    el(box, "p", "", "Each square is room for 256 tokens. Filled: in use. Outlined: taken, but empty. Faint: still free for other programs.").style.color = "var(--soft)";
+    const tokens = slider(box, "Tokens in the chat", [0, LIMIT, 32, 0], () => draw(), v => v.toLocaleString("en"));
+    const input = box.querySelector("input"), controls = el(box, "div", "controls"), note = el(box, "p");
+    let timer = null;
+    button(controls, "Write a chat", () => {
+      clearInterval(timer);
+      input.value = 0;
+      timer = setInterval(() => {
+        input.value = Number(input.value) + 32;
+        input.dispatchEvent(new Event("input"));
+        if (Number(input.value) >= 3000) clearInterval(timer);
+      }, 60);
+    }, "main");
+    button(controls, "Stop", () => clearInterval(timer));
+    function draw() {
+      const used = tokens();
+      for (const [{ size, cells }, room] of rows) {
+        const taken = room(used);
+        size.textContent = `: ${gigabytes(taken)} GB taken`;
+        cells.forEach((cell, i) => {
+          const full = Math.min(1, Math.max(0, used / STEP - i)) * 100;
+          cell.className = i * STEP < taken ? "taken" : "free";
+          cell.style.background = `linear-gradient(90deg, var(--accent) ${full}%, transparent ${full}%)`;
+        });
+      }
+      note.textContent = `The chat itself needs ${gigabytes(used)} GB. ` + (used === LIMIT ? "It is full, so now both ways take the same."
+        : `Taking room as it fills saves ${gigabytes(LIMIT - rows[1][1](used))} GB so far.`);
+    }
+    draw();
+  },
+
   phases(box) {
     const prompt = "Tell me a short story about a very small dragon".split(" "), reply = ["Once,", "a", "dragon", "lived", "in", "a", "teacup"];
     const pieces = el(box, "div", "pieces"), note = el(box, "p");

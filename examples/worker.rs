@@ -72,11 +72,11 @@ fn serve<B: Backend>(backend: B, directory: &Path, context: usize) -> Result<()>
 impl<B: Backend> Worker<B> {
     fn reply(&mut self, request: &Value) -> Result<Value> {
         let tokens = self.tokenizer.encode(&prompt(request)?);
-        if tokens.len() >= self.cache.capacity() {
+        if tokens.len() >= self.cache.limit() {
             return Err(Error::new(format!(
                 "this conversation has {} tokens and the context holds {}: start a new chat",
                 tokens.len(),
-                self.cache.capacity()
+                self.cache.limit()
             )));
         }
         let same = self.cached.iter().zip(&tokens).take_while(|(a, b)| a == b);
@@ -102,7 +102,7 @@ impl<B: Backend> Worker<B> {
         // Bytes that do not form a whole character yet.
         let mut pending = Vec::new();
         let mut full = true;
-        while self.cache.len() < self.cache.capacity() {
+        while self.cache.len() < self.cache.limit() {
             let token = sampler.pick(&logits);
             if self.stop_tokens.contains(&token) {
                 full = false;
@@ -126,7 +126,7 @@ impl<B: Backend> Worker<B> {
             "made": made,
             "speed": f64::from(made) / start.elapsed().as_secs_f64(),
             "context": self.cache.len(),
-            "capacity": self.cache.capacity(),
+            "capacity": self.cache.limit(),
             "full": full,
         }))
     }

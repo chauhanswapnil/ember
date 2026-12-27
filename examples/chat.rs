@@ -95,7 +95,7 @@ fn chat<B: Backend>(backend: B, options: &HashMap<String, String>) -> Result<()>
             unseen += "<think>\n\n</think>\n\n";
         }
         let new = tokenizer.encode(&unseen);
-        if new.len() >= cache.capacity() - cache.len() {
+        if new.len() >= cache.limit() - cache.len() {
             println!("(the context is full: /reset, or start with a larger --context)");
             unseen.clear();
             continue;
@@ -108,7 +108,7 @@ fn chat<B: Backend>(backend: B, options: &HashMap<String, String>) -> Result<()>
 
         let start = Instant::now();
         let mut made = 0;
-        while cache.len() < cache.capacity() {
+        while cache.len() < cache.limit() {
             let token = sampler.pick(&logits);
             if stop_tokens.contains(&token) {
                 break;
@@ -132,7 +132,7 @@ fn chat<B: Backend>(backend: B, options: &HashMap<String, String>) -> Result<()>
             new.len() as f64 / prompt_time,
             made as f64 / start.elapsed().as_secs_f64(),
             cache.len(),
-            cache.capacity(),
+            cache.limit(),
         );
     }
     Ok(())

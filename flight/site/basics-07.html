@@ -66,13 +66,20 @@
 <p>That is more than twice the size of the 4-bit model itself. Long chats run out of memory because of the cache, not the model.</p>
 <p>Fill it up and watch the memory:</p>
 <div class="visual" data-visual="fill"></div>
+<h2>Taking room only when it is needed</h2>
+<p>How much memory should the engine take when a chat starts? It can't know how long the chat will be. The simple way is to take room for the longest chat allowed, right away. Then even "hello" costs 0.94 GB.</p>
+<p>Ember starts with room for 256 tokens. When that is full, it makes the room 256 tokens larger, and so on. Write a chat and compare:</p>
+<div class="visual" data-visual="grow"></div>
+<p>Why not one token at a time? Making the room larger means moving what is already in it, so it should not happen too often. With steps of 256, at most 255 places stay empty, which is 0.03 GB.</p>
+<p>In a long recorded session on this Mac, this cut the memory after the first message from 4.1 GB to 0.2 GB. At the end, both ways need the same 4.1 GB: growing helps short chats, but a full cache is as large as ever.</p>
 <h2>Two phases with different speeds</h2>
 <ul><li><b>Reading the prompt</b> (also <b>prefill</b>): all tokens are known, so many are worked on together. Fast: thousands per second.</li>
 <li><b>Writing the reply</b> (also <b>decode</b>): one token at a time, since each depends on the one before. Slower.</li></ul>
 <div class="visual" data-visual="phases"></div>
 <p>Watch the small grey line under each reply in Chat. It shows both speeds, and how many tokens came from the cache.</p>
-<div class="ember">In Ember: <a href="src-cache-rs.html"><code>src/cache.rs</code></a>. Go on with part 3 of the guide after this course.</div>
+<div class="ember">In Ember: <a href="src-cache-rs.html"><code>src/cache.rs</code></a>, where <code>GROWTH</code> is the 256. Go on with part 3 of the guide after this course.</div>
 <details><summary>Check yourself: why is your second message in a chat answered faster than if you pasted the whole chat again?</summary><p>The keys and values of the earlier part are still in the cache. Only your new message has to be read.</p></details>
+<details><summary>Check yourself: a chat has 300 tokens. For how many does Ember hold room?</summary><p>512, which is two steps of 256. The first step was too small for 300.</p></details>
 
 <footer><button class="done" data-part="basics-07.html">Mark as done</button><a href="basics-08.html">Next: Making it fit: memory and quantisation</a></footer><script src="basics.js"></script>
 </article></main>

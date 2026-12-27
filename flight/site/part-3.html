@@ -61,6 +61,8 @@ whole text again. That is the KV cache. It is also most of the memory that grows
 <ul>
 <li>The cache of Qwen3-0.6B takes 28 layers x 8 heads x 128 numbers x 2 (key and
 value) x 2 bytes = 112 KiB per token. How much at 4,096 tokens? At 32,768?</li>
+<li>Ember takes this memory in steps of 256 tokens, as the cache fills. How much does it
+take for a prompt of 5 tokens? For one of 1,000?</li>
 <li>Generating one token reads every weight once: about 373 MB in 4 bits. Apple
 gives 120 GB/s of memory bandwidth for the M4. What is the most tokens per second
 that could ever come out?</li>
@@ -77,6 +79,10 @@ one fact.</p>
 all tokens so far, and in the loop call <code>cache.truncate(0)</code> and run all of them.
 The text must stay the same. How does the time per token grow? Use the CPU, where
 the outputs are equal to the last bit.</p>
+<p><strong>Then change</strong> <code>GROWTH</code> in <a href="src-cache-rs.html"><code>src/cache.rs</code></a>, the size of a step, to 8192. Run the session
+below before and after, and compare its <code>peak MB</code> column in the first turns and in the last.
+One of the <code>tiny</code> tests now fails, because it expects steps of 256. What <code>ember generate</code> writes
+must not change. <a href="docs-decisions-md.html"><code>docs/decisions.md</code></a> says why 256, and why the step does not double each time.</p>
 <p><strong>In chat</strong>, look at the line under each reply. The second message only reads what
 is new, and the rest comes from the cache. Agents live or die by this: <code>ember session</code> replays a
 recorded one.</p>

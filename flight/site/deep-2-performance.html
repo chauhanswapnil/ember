@@ -88,7 +88,8 @@ They are equal at <strong>n = 3,840</strong>. Beyond that, attention is the larg
 work. This is what &quot;attention is quadratic&quot; means in practice: each token's cost grows
 with the context, so the sum over a prompt grows with its square.</p>
 <p>The cache holds 8 x 128 keys and as many values per layer, in 16 bits: 114,688 bytes,
-or 112 KiB, per token.</p>
+or 112 KiB, per token. Ember takes that memory in steps of 256 tokens as the cache fills, so
+up to 255 places are empty. They cost memory but no bandwidth, since nobody reads them.</p>
 <h2>Predict the writing speed</h2>
 <p>Bytes read per new token: 373 MB of weights plus 0.115 MB for each cached token.</p>
 <div class="wide"><table>
@@ -122,8 +123,8 @@ or 112 KiB, per token.</p>
 fixed costs (starting kernels, waiting for the GPU, choosing the token on the CPU)
 matter less when each token takes longer. MLX reaches 178 at 512, so there is room.</p>
 <p>At 34,000 tokens of context the cache alone is 3.9 GB for <em>every</em> token written. Now
-look at the last rows of the table in <a href="docs-session-md.html"><code>docs/session.md</code></a>: 13 tokens/s. No matrix
-kernel can fix that. Only a smaller cache, or reading less of it, can.</p>
+look at the last row of the first long table in <a href="docs-session-md.html"><code>docs/session.md</code></a>: 18 tokens/s, where
+the limit is 28. No matrix kernel can fix that. Only a smaller cache, or reading less of it, can.</p>
 <h2>Predict the prompt speed</h2>
 <p>512 tokens at 2,413 per second. The layers take 440 M multiply-adds per token, and
 attention over 256 earlier tokens on average adds 29 M:</p>

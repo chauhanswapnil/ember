@@ -20,8 +20,9 @@ Ember is closest to the first, with a much smaller scope.
   finished ones leave.
 - **Paged cache.** The cache is split into blocks, like the memory of an operating
   system, so that no space is reserved for text that never comes. vLLM made this
-  known as *PagedAttention*. Ember's "grow the cache as it fills" is the one-user
-  version of this problem.
+  known as *PagedAttention*. Ember has the one-user version of this problem. Its cache
+  grows as it fills but stays in one piece per layer, so that kernels need not jump from
+  block to block.
 - **Prefix sharing.** Requests with the same beginning, such as a system prompt, share
   its blocks.
 - **Splitting prompt and writing** over different machines, because one needs compute

@@ -82,6 +82,80 @@ weights into memory at every start.</p>
 <p>At 4,096 tokens the cache takes 0.47 GB in 16-bit floats and twice that in 32-bit.
 The 32-bit one stays because the reference uses 32-bit floats throughout, so
 <code>ember verify</code> needs it for a tight tolerance.</p>
+<h2>The KV cache grows by 256 positions at a time</h2>
+<p>Reserving a full-length conversation up front took 4.1 GB on the first turn of a long
+session. Now a cache starts with room for 256 positions and is extended to the next
+multiple of 256 that holds the tokens about to run, up to its limit. A long prompt
+therefore grows it once.</p>
+<ul>
+<li><strong>A fixed step, not a doubling.</strong> Doubling can leave half the memory unused. The
+usual reason for it is that a fixed step copies too often, but writing a token
+already reads the whole cache once. One copy every 256 tokens therefore stays a small
+and roughly constant share of the work at any length. Up to 255 positions go
+unused, which is 29 MB for Qwen3-0.6B.</li>
+<li><strong>One block of memory per layer, not a chain of blocks.</strong> A chain would never copy,
+but every attention kernel would have to cross from block to block.</li>
+<li><strong>On the CPU the allocation is extended in place</strong> and each head's history is moved
+within it, so growing needs no second copy of the keys and values.</li>
+<li><strong>On Metal it grows in place too.</strong> Addresses are reserved up to the cache's limit,
+which takes no memory, and each growth makes a longer buffer over the same pages.
+Copying to new buffers looked simpler, with one layer's cache as the expected extra.
+In a 34,000-token session it took 1.5 GB extra instead: macOS counts memory that
+the GPU has just used for some time after it is freed, up to a second, and nothing
+that we tried made it let go sooner.</li>
+<li><strong>Cutting the cache back keeps its memory.</strong> In an agent session the next prompt
+usually fills it again.</li>
+</ul>
+<p>Measured on 4 cores of x86-64 Linux, with Qwen3-0.6B in 4 bits and a 16-bit cache:</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th></th>
+<th>Before</th>
+<th>After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Peak resident, a short reply with <code>--max-tokens 32000</code></td>
+<td>4,110 MB</td>
+<td>438 MB</td>
+</tr>
+<tr>
+<td>Peak resident, the same reply with <code>--max-tokens 256</code></td>
+<td>438 MB</td>
+<td>438 MB</td>
+</tr>
+</tbody>
+</table></div>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Growing by 256 positions, all layers</th>
+<th>Time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>from 1,024</td>
+<td>28 ms</td>
+</tr>
+<tr>
+<td>from 4,096</td>
+<td>54 ms</td>
+</tr>
+<tr>
+<td>from 16,384</td>
+<td>169 ms</td>
+</tr>
+<tr>
+<td>from 32,768</td>
+<td>326 ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>The peak while growing was the size of the new cache, with nothing on top. For the M4,
+see <a href="docs-session-md.html">session.md</a>.</p>
 <h2>One hand-vectorised loop</h2>
 <p>The multiply loop in <a href="src-ops-rs.html"><code>ops.rs</code></a> uses the vector types in <a href="src-simd-rs.html"><code>simd.rs</code></a>. As a plain loop,
 its speed changed by up to ten times with the code around it. Everything else is
@@ -110,6 +184,10 @@ left to the compiler.</p>
 <tr>
 <td><code>objc2</code>, <code>objc2-foundation</code>, <code>objc2-metal</code></td>
 <td>Generated bindings to Apple's interfaces, only on macOS.</td>
+</tr>
+<tr>
+<td><code>block2</code></td>
+<td>Part of the same bindings, so it was in the build already. It keeps the cache's memory mapped until Metal lets go of it.</td>
 </tr>
 <tr>
 <td><code>unicode-normalization</code>, <code>unicode-properties</code></td>

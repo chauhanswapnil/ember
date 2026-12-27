@@ -63,6 +63,7 @@
 <h2>Will it fit?</h2>
 <p>You need room for the weights <em>and</em> the cache, and the system wants some too. Try the 9B model with 16 bits, then with 4:</p>
 <div class="visual" data-visual="fit"></div>
+<p>"Context" here means how long the chat gets. Ember takes the cache's memory bit by bit (lesson 7), so a chat can start out fitting and outgrow the Mac later. Plan for the longest chat you want.</p>
 <p>If it doesn't fit, the Mac starts to <b>swap</b>: it moves memory to the disk and back. Everything then becomes painfully slow.</p>
 <div class="ember">In Ember: <a href="src-quantise-rs.html"><code>src/quantise.rs</code></a> makes the 4-bit files. Part 4 of the guide lets you make your own.</div>
 <details><summary>Check yourself: about how large is a 4-billion-weight model in 4 bits?</summary><p>4 billion × 4 bits is 16 billion bits, or 2 GB. With the rulers it is a little more. The Qwen3-4B file is 2.26 GB.</p></details>

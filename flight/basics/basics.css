@@ -43,6 +43,8 @@
 .grid .appear { animation: appear .3s both; }
 .filling { gap: 3px; }
 .filling i { height: 13px; border-radius: 3px; transition: background .2s; }
+.filling .taken { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.filling .free { box-shadow: inset 0 0 0 1px var(--line); opacity: .6; }
 .pieces .lit { background: var(--accent); color: var(--on-accent); }
 .pieces .wait { opacity: .4; }
 .pieces .wrong { background: var(--line); text-decoration: line-through; }

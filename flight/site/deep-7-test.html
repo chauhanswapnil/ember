@@ -116,7 +116,7 @@ question.</p>
 <summary>
 <p><strong>10.</strong> What does <code>cache.truncate(n)</code> do to the stored numbers?</p>
 </summary>
-<p>Nothing. It only sets the length. Later tokens overwrite them. That is what makes undoing wrong guesses in part 6 free.</p>
+<p>Nothing. It only sets the length, and the memory stays taken. Later tokens overwrite them. That is what makes undoing wrong guesses in part 6 free.</p>
 </details>
 <details>
 <summary>
@@ -209,7 +209,7 @@ question.</p>
 <summary>
 <p><strong>25.</strong> You have one day. Which change to Ember would help a user on an 8 GB machine the most?</p>
 </summary>
-<p>No single right answer. A strong one: grow the cache as it fills. It is easy, changes no output, and turns 4 GB on the first turn into 0.1 GB.</p>
+<p>No single right answer. A strong one: store the cache in 8 bits. In a long session nearly all the memory is cache, and this would roughly halve it. It can change the output, so you would have to measure that. Growing the cache as it fills was the easier first step and is done: it helps short chats and the start of long ones, but not the end.</p>
 </details>
 
 <footer><button class="done" data-part="deep-7-test.html">Mark as done</button></footer>
