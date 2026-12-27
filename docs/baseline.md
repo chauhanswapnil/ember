@@ -44,6 +44,6 @@ At a context of 4,096 tokens the peak is 862 MB, under the 1 GB target.
 before it multiplies, and for a single token that costs more than reading less
 memory saves. The CPU path is the reference for the others, so we have left it.
 
-## M1 Mac mini, 8 GB
+## Other Apple Silicon
 
-Not measured. That machine is in use for other work.
+Not measured, including any machine with 8 GB.
