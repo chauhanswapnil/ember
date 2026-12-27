@@ -15,6 +15,7 @@ use ember::verify::{Reference, Tolerance};
 const TOLERANCE: Tolerance = Tolerance {
     reference: 2e-5,
     cache: 0.0,
+    near_tie: 2e-5,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -86,6 +87,7 @@ fn cache_on_and_off_agree_exactly() {
         (model(), Precision::Full),
         (model(), Precision::Half),
         (four_bit, Precision::Half),
+        (model(), Precision::Byte),
     ] {
         let new_cache = || model.new_cache(tokens.len(), precision).unwrap();
         let mut cache = new_cache();
@@ -104,18 +106,22 @@ fn cache_on_and_off_agree_exactly() {
     }
 }
 
-/// The cheaper cache must change logits, but only slightly.
+/// The cheaper caches must change logits, but only slightly.
 #[test]
-fn half_precision_cache_is_close() {
+fn smaller_caches_are_close() {
     let (model, tokens) = (model(), tokens());
     let run = |precision| {
         let mut cache = model.new_cache(tokens.len(), precision).unwrap();
         model.forward(&tokens, &mut cache, Logits::All).unwrap()
     };
-    let (full, half) = (run(Precision::Full), run(Precision::Half));
-    let difference = full.iter().zip(&half).map(|(a, b)| (a - b).abs());
-    let difference = difference.fold(0.0, f32::max);
-    assert!(difference > 0.0 && difference < 0.02, "{difference}");
+    let full = run(Precision::Full);
+    for (precision, limit) in [(Precision::Half, 0.02), (Precision::Byte, 0.2)] {
+        let smaller = run(precision);
+        let difference = full.iter().zip(&smaller).map(|(a, b)| (a - b).abs());
+        let difference = difference.fold(0.0, f32::max);
+        println!("{precision:?} cache: {difference}");
+        assert!(difference > 0.0 && difference < limit, "{difference}");
+    }
 }
 
 #[test]
@@ -174,7 +180,7 @@ fn long_tokens() -> Vec<u32> {
 #[test]
 fn growing_the_cache_does_not_change_the_result() {
     let (model, tokens) = (model(), long_tokens());
-    for precision in [Precision::Full, Precision::Half] {
+    for precision in [Precision::Full, Precision::Half, Precision::Byte] {
         let mut cache = model.new_cache(tokens.len(), precision).unwrap();
         let expected = model.forward(&tokens, &mut cache, Logits::All).unwrap();
         for step in [1, 100, 256, 300] {
@@ -221,6 +227,8 @@ fn bad_input_is_an_error() {
 
 #[cfg(target_os = "macos")]
 mod metal {
+    use ember::backend::{Backend, CacheShape};
+    use ember::cpu::Cpu;
     use ember::metal::Metal;
 
     use super::*;
@@ -256,11 +264,13 @@ mod metal {
     fn matches_the_cpu_for_every_batch_size() {
         let (gpu, tokens) = (model(), tokens());
         let cpu = Model::load(&fixture("../tiny-4bit")).unwrap();
-        // Rounding to 16 bits turns a tiny difference into a whole step now and then:
-        // changing cached values by a millionth moves the CPU's own output by 4e-4.
+        // Rounding turns a tiny difference into a whole step now and then: changing
+        // cached values by a millionth moves the CPU's own output by 4e-4 with 16 bits
+        // and by 1.1e-2 with 8.
         for (precision, tolerance) in [
             (Precision::Full, TOLERANCE.reference),
             (Precision::Half, 1e-3),
+            (Precision::Byte, 3e-2),
         ] {
             let mut cache = cpu.new_cache(tokens.len(), precision).unwrap();
             let expected = cpu.forward(&tokens, &mut cache, Logits::All).unwrap();
@@ -276,12 +286,68 @@ mod metal {
         }
     }
 
+    /// The same queries, keys and values on both backends. In a whole model, a tiny
+    /// difference before the 8-bit cache rounds can grow a lot. Here there is none, so
+    /// the limit can be tight.
+    #[test]
+    fn attention_matches_the_cpu() {
+        let gpu = Metal::new().unwrap();
+        let (heads, limit) = (4, 512);
+        for (kv_heads, head_dim) in [(1, 64), (2, 128), (4, 32), (2, 40)] {
+            let shape = CacheShape {
+                kv_heads,
+                head_dim,
+                capacity: 256,
+            };
+            for precision in [Precision::Full, Precision::Half, Precision::Byte] {
+                let mut on_cpu = Cpu.layer_cache(shape, limit, precision).unwrap();
+                let mut on_gpu = gpu.layer_cache(shape, limit, precision).unwrap();
+                let mut position = 0;
+                for tokens in [1, 1, 7, 64, 100, 1, 70] {
+                    if position + tokens > 240 {
+                        Cpu.grow_cache(&mut on_cpu, limit, position).unwrap();
+                        gpu.grow_cache(&mut on_gpu, limit, position).unwrap();
+                    }
+                    let [q, k, v] =
+                        [(heads, 1), (kv_heads, 2), (kv_heads, 3)].map(|(heads, seed)| {
+                            let cols = heads * head_dim;
+                            (noise(tokens * cols, seed + 10 * position as u64), cols)
+                        });
+                    let expected = Cpu
+                        .attention(&q.0, &k.0, &v.0, &mut on_cpu, position)
+                        .unwrap();
+                    let [q, k, v] = [q, k, v].map(|(x, cols)| gpu.tensor(x, cols).unwrap());
+                    let actual = gpu.attention(&q, &k, &v, &mut on_gpu, position).unwrap();
+                    let difference = difference(&gpu.read(&actual).unwrap(), &expected);
+                    println!(
+                        "{kv_heads}x{head_dim}, {precision:?}, {tokens} at {position}: {difference:e}"
+                    );
+                    assert!(difference <= 1e-4);
+                    position += tokens;
+                }
+            }
+        }
+    }
+
+    /// Repeatable values from -4 to 4.
+    fn noise(len: usize, seed: u64) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (state >> 40) as f32 / (1u64 << 21) as f32 - 4.0
+            })
+            .collect()
+    }
+
     /// A cache that grows step by step against one that has its full size at once.
     #[test]
     fn growing_the_cache_does_not_change_the_result() {
         let (model, tokens) = (model(), long_tokens());
         let batch = 100;
-        for precision in [Precision::Full, Precision::Half] {
+        for precision in [Precision::Full, Precision::Half, Precision::Byte] {
             let mut cache = model.new_cache(tokens.len(), precision).unwrap();
             let expected = model
                 .forward_in_batches(&tokens, batch, &mut cache, Logits::All)

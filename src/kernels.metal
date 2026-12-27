@@ -335,7 +335,8 @@ struct NormParams {
 
 // ---- Attention ----
 //
-// The cache is laid out as [kv_head][position][head_dim], in half or float.
+// The cache is laid out as [kv_head][position][row]. A row holds one head's numbers
+// in groups of 4, and `width` is how many groups those are.
 
 struct AttentionParams {
     uint heads;
@@ -349,19 +350,76 @@ struct AttentionParams {
 // Stands for minus infinity, which fast maths may not handle.
 constant float LOWEST = -1e30;
 
-template <typename Stored>
+// Rows of half4 or float4.
+template <typename Number>
+struct Floats {
+    typedef Number Element;
+
+    static uint row_length(uint width) { return width; }
+    static float scale(device const Element *, uint) { return 1; }
+    // Group `i` counted from the start of `row`, which may be in a later row.
+    static float4 read(device const Element *rows, uint row, uint i, uint width) {
+        return float4(rows[row * width + i]);
+    }
+};
+
+// Rows of 8-bit codes from -127 to 127. A float that scales them all takes the place
+// of one more group.
+struct Bytes {
+    typedef char4 Element;
+
+    static uint row_length(uint width) { return width + 1; }
+    static float scale(device const Element *row, uint width) { return as_type<float>(row[width]); }
+    static float4 read(device const Element *rows, uint row, uint i, uint width) {
+        device const Element *from = rows + (row + i / width) * (width + 1);
+        return float4(from[i % width]) * scale(from, width);
+    }
+};
+
+template <typename Number>
 [[kernel]] void store_cache(constant AttentionParams &p [[buffer(0)]],
                             device const float4 *keys [[buffer(1)]],
                             device const float4 *values [[buffer(2)]],
-                            device Stored *cached_keys [[buffer(3)]],
-                            device Stored *cached_values [[buffer(4)]],
+                            device Number *cached_keys [[buffer(3)]],
+                            device Number *cached_values [[buffer(4)]],
                             uint3 position [[thread_position_in_grid]]) {
     uint i = position.x, head = position.y, token = position.z;
     uint width = p.head_dim / 4;
     uint from = (token * p.kv_heads + head) * width + i;
     uint to = (head * p.capacity + p.first_position + token) * width + i;
-    cached_keys[to] = Stored(keys[from]);
-    cached_values[to] = Stored(values[from]);
+    cached_keys[to] = Number(keys[from]);
+    cached_values[to] = Number(values[from]);
+}
+
+// Writes a row of `Bytes`.
+static void store_bytes(device const float4 *from, device char4 *to, uint width, uint lane) {
+    // Up to 128 values per head, so that each lane has at most 4. The host checks this.
+    bool used = lane < width;
+    float4 values = used ? from[lane] : float4(0);
+    float4 sizes = abs(values);
+    float scale = simd_max(max(max(sizes.x, sizes.y), max(sizes.z, sizes.w))) / 127;
+    if (used) {
+        to[lane] = scale > 0 ? char4(clamp(rint(values / scale), -127.0f, 127.0f)) : char4(0);
+    }
+    if (lane == 0) {
+        to[width] = as_type<char4>(scale);
+    }
+}
+
+// One SIMD-group per head.
+[[kernel]] void store_cache_byte(constant AttentionParams &p [[buffer(0)]],
+                                 device const float4 *keys [[buffer(1)]],
+                                 device const float4 *values [[buffer(2)]],
+                                 device char4 *cached_keys [[buffer(3)]],
+                                 device char4 *cached_values [[buffer(4)]],
+                                 uint2 position [[threadgroup_position_in_grid]],
+                                 uint lane [[thread_index_in_simdgroup]]) {
+    uint head = position.x, token = position.y;
+    uint width = p.head_dim / 4;
+    uint from = (token * p.kv_heads + head) * width;
+    uint to = (head * p.capacity + p.first_position + token) * Bytes::row_length(width);
+    store_bytes(keys + from, cached_keys + to, width, lane);
+    store_bytes(values + from, cached_values + to, width, lane);
 }
 
 // One token. A threadgroup computes the heads that share a key-value head, so that
@@ -371,8 +429,8 @@ template <typename Stored>
 template <typename Stored>
 [[kernel]] void attend_one(constant AttentionParams &p [[buffer(0)]],
                            device const float4 *queries [[buffer(1)]],
-                           device const Stored *keys [[buffer(2)]],
-                           device const Stored *values [[buffer(3)]],
+                           device const typename Stored::Element *keys [[buffer(2)]],
+                           device const typename Stored::Element *values [[buffer(3)]],
                            device float4 *out [[buffer(4)]],
                            threadgroup float4 *partial [[threadgroup(0)]],
                            threadgroup float4 *totals [[threadgroup(1)]],
@@ -386,7 +444,8 @@ template <typename Stored>
     uint heads = p.heads / p.kv_heads;
     uint width = p.head_dim / 4;
     bool used = lane < width;
-    uint start = kv_head * p.capacity * width + lane;
+    uint row_length = Stored::row_length(width);
+    uint start = kv_head * p.capacity * row_length;
     uint first_head = kv_head * heads * width + lane;
     float scale = rsqrt(float(p.head_dim));
 
@@ -398,15 +457,17 @@ template <typename Stored>
     // One value for each head.
     float4 highest = LOWEST, total = 0;
     for (uint position = simdgroup; position <= p.first_position; position += simdgroups) {
-        uint at = start + position * width;
-        float4 key = used ? float4(keys[at]) : float4(0);
+        uint row = start + position * row_length;
+        float4 key = used ? float4(keys[row + lane]) : float4(0);
         float4 score = simd_sum(
             float4(dot(query[0], key), dot(query[1], key), dot(query[2], key), dot(query[3], key)));
+        score *= Stored::scale(keys + row, width);
         float4 higher = max(highest, score);
         float4 rescale = exp(highest - higher), weight = exp(score - higher);
         highest = higher;
         total = total * rescale + weight;
-        float4 value = used ? float4(values[at]) : float4(0);
+        float4 value = used ? float4(values[row + lane]) : float4(0);
+        value *= Stored::scale(values + row, width);
         for (uint h = 0; h < heads; h++) {
             sums[h] = sums[h] * rescale[h] + weight[h] * value;
         }
@@ -451,8 +512,8 @@ template <typename Stored>
 template <typename Stored>
 [[kernel]] void attend_batch(constant AttentionParams &p [[buffer(0)]],
                              device const float *queries [[buffer(1)]],
-                             device const Stored *keys [[buffer(2)]],
-                             device const Stored *values [[buffer(3)]],
+                             device const typename Stored::Element *keys [[buffer(2)]],
+                             device const typename Stored::Element *values [[buffer(3)]],
                              device float *out [[buffer(4)]],
                              threadgroup float *history [[threadgroup(0)]],
                              threadgroup float *scratch [[threadgroup(1)]],
@@ -467,7 +528,8 @@ template <typename Stored>
     uint group_token = threadgroup_index.y * 4 * TOKENS;
     uint first_token = group_token + simdgroup * TOKENS;
     uint blocks = p.head_dim / 8;
-    uint start = head / (p.heads / p.kv_heads) * p.capacity * (p.head_dim / 4);
+    uint width = p.head_dim / 4;
+    uint first_row = head / (p.heads / p.kv_heads) * p.capacity;
     uint end = p.first_position + min(group_token + 4 * TOKENS, p.tokens);
     uint row_length = p.heads * p.head_dim;
     uint first_query = first_token * row_length + head * p.head_dim;
@@ -491,13 +553,12 @@ template <typename Stored>
     }
 
     for (uint position = 0; position < end; position += POSITIONS) {
-        uint length = POSITIONS * p.head_dim / 4;
+        uint length = POSITIONS * width;
         threadgroup float4 *copy = (threadgroup float4 *)history;
-        uint from = start + position * (p.head_dim / 4);
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint i = thread_index; i < length; i += 4 * LANES) {
-            copy[i] = float4(keys[from + i]);
+            copy[i] = Stored::read(keys, first_row + position, i, width);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (has_tokens) {
@@ -532,7 +593,7 @@ template <typename Stored>
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint i = thread_index; i < length; i += 4 * LANES) {
-            copy[i] = float4(values[from + i]);
+            copy[i] = Stored::read(values, first_row + position, i, width);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (!has_tokens) {
@@ -610,13 +671,17 @@ template <typename Stored>
     }
 }
 
-#define CACHE(name, type)                                                                          \
-    template [[host_name("store_cache_" name)]] [[kernel]] decltype(store_cache<type>)             \
-        store_cache<type>;                                                                         \
+#define ATTEND(name, type)                                                                         \
     template [[host_name("attend_one_" name)]] [[kernel]] decltype(attend_one<type>)               \
         attend_one<type>;                                                                          \
     template [[host_name("attend_batch_" name)]] [[kernel]] decltype(attend_batch<type>)           \
         attend_batch<type>;
 
-CACHE("half", half4)
-CACHE("float", float4)
+ATTEND("half", Floats<half4>)
+ATTEND("float", Floats<float4>)
+ATTEND("byte", Bytes)
+
+template [[host_name("store_cache_half")]] [[kernel]] decltype(store_cache<half4>)
+    store_cache<half4>;
+template [[host_name("store_cache_float")]] [[kernel]] decltype(store_cache<float4>)
+    store_cache<float4>;

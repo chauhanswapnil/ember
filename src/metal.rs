@@ -51,7 +51,7 @@ const MAX_SIMDGROUPS: usize = 32;
 /// pass to be recorded.
 const KERNELS_PER_COMMAND_BUFFER: usize = 128;
 
-const KERNELS: [&str; 16] = [
+const KERNELS: [&str; 19] = [
     "linear_one_bf16",
     "linear_one_affine_f16",
     "linear_one_affine_bf16",
@@ -64,10 +64,13 @@ const KERNELS: [&str; 16] = [
     "prepare_heads",
     "store_cache_half",
     "store_cache_float",
+    "store_cache_byte",
     "attend_one_half",
     "attend_one_float",
+    "attend_one_byte",
     "attend_batch_half",
     "attend_batch_float",
+    "attend_batch_byte",
 ];
 
 pub struct Metal {
@@ -502,26 +505,21 @@ fn whole_blocks(shape: CacheShape) -> CacheShape {
     }
 }
 
-/// Bytes for each number in the cache.
-fn value_bytes(precision: Precision) -> usize {
+/// Bytes that one head keeps of one position's key, and again of its value.
+fn row_bytes(shape: CacheShape, precision: Precision) -> usize {
     match precision {
-        Precision::Half => 2,
-        Precision::Full => 4,
+        Precision::Half => shape.head_dim * 2,
+        Precision::Full => shape.head_dim * 4,
+        // The scale follows the codes.
+        Precision::Byte => shape.head_dim + size_of::<f32>(),
     }
 }
 
 /// Moves the first `filled` positions of every head to where they belong at a
 /// larger capacity. No kernel may be using the memory.
-fn move_heads(
-    memory: &MmapRaw,
-    from: CacheShape,
-    to: CacheShape,
-    filled: usize,
-    value_bytes: usize,
-) {
+fn move_heads(memory: &MmapRaw, from: CacheShape, to: CacheShape, filled: usize, row: usize) {
     assert!(filled <= from.capacity && from.capacity <= to.capacity);
-    assert!(to.values() * value_bytes <= memory.len());
-    let row = to.head_dim * value_bytes;
+    assert!(to.rows() * row <= memory.len());
     // From the last head to the first, so that none lands on one that has yet to
     // move. The first is in place already.
     for head in (1..to.kv_heads).rev() {
@@ -628,8 +626,8 @@ impl Backend for Metal {
             capacity: limit,
             ..shape
         });
-        let value = value_bytes(precision);
-        let growing = || self.growing(shape.values() * value, most.values() * value);
+        let row = row_bytes(shape, precision);
+        let growing = || self.growing(shape.rows() * row, most.rows() * row);
         Ok(LayerCache {
             shape,
             keys: growing()?,
@@ -651,12 +649,12 @@ impl Backend for Metal {
             capacity,
             ..cache.shape
         });
-        let value = value_bytes(cache.precision);
+        let row = row_bytes(to, cache.precision);
         // Before anything moves, so that a failure leaves the cache as it was.
-        let keys = self.cover(&cache.keys.memory, to.values() * value)?;
-        let values = self.cover(&cache.values.memory, to.values() * value)?;
+        let keys = self.cover(&cache.keys.memory, to.rows() * row)?;
+        let values = self.cover(&cache.values.memory, to.rows() * row)?;
         for (growing, buffer) in [(&mut cache.keys, keys), (&mut cache.values, values)] {
-            move_heads(&growing.memory, cache.shape, to, filled, value);
+            move_heads(&growing.memory, cache.shape, to, filled, row);
             growing.buffer = buffer;
         }
         cache.shape = to;
@@ -805,6 +803,11 @@ impl Backend for Metal {
                 "attend_one_float",
                 "attend_batch_float",
             ],
+            Precision::Byte => ["store_cache_byte", "attend_one_byte", "attend_batch_byte"],
+        };
+        let store_grid = match cache.precision {
+            Precision::Byte => Grid::Groups([kv_heads, tokens, 1], 1),
+            _ => Grid::Threads([head_dim / 4, kv_heads, tokens]),
         };
         let params = AttentionParams {
             heads: heads as u32,
@@ -824,7 +827,7 @@ impl Backend for Metal {
                 (&cache.values.buffer, 0),
             ],
             scratch: &[],
-            grid: Grid::Threads([head_dim / 4, kv_heads, tokens]),
+            grid: store_grid,
         })?;
 
         let out = self.new_tensor(tokens, queries.cols)?;

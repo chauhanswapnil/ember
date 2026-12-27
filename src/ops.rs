@@ -44,6 +44,77 @@ impl Widen for F16 {
     }
 }
 
+impl Widen for i8 {
+    #[inline(always)]
+    fn widen(self) -> f32 {
+        self as f32
+    }
+}
+
+/// What a cached key or value is made of. A row holds one head's `dim` numbers,
+/// which have to be multiplied by the row's scale, and then whatever encodes that
+/// scale.
+pub trait Stored: Widen + Default + Sync {
+    fn row_len(dim: usize) -> usize;
+    fn write(row: &mut [Self], values: &[f32]);
+    fn scale(row: &[Self], dim: usize) -> f32;
+}
+
+impl Stored for f32 {
+    fn row_len(dim: usize) -> usize {
+        dim
+    }
+
+    fn write(row: &mut [Self], values: &[f32]) {
+        row.copy_from_slice(values);
+    }
+
+    #[inline(always)]
+    fn scale(_row: &[Self], _dim: usize) -> f32 {
+        1.0
+    }
+}
+
+impl Stored for F16 {
+    fn row_len(dim: usize) -> usize {
+        dim
+    }
+
+    fn write(row: &mut [Self], values: &[f32]) {
+        for (to, value) in row.iter_mut().zip(values) {
+            *to = F16::from_f32(*value);
+        }
+    }
+
+    #[inline(always)]
+    fn scale(_row: &[Self], _dim: usize) -> f32 {
+        1.0
+    }
+}
+
+/// Whole numbers from -127 to 127, then the four bytes of the scale.
+impl Stored for i8 {
+    fn row_len(dim: usize) -> usize {
+        dim + size_of::<f32>()
+    }
+
+    fn write(row: &mut [Self], values: &[f32]) {
+        let (codes, scale_bytes) = row.split_at_mut(values.len());
+        let largest = values.iter().fold(0.0, |max: f32, x| max.max(x.abs()));
+        let scale = largest / 127.0;
+        for (code, value) in codes.iter_mut().zip(values) {
+            // A row of zeros divides by zero, and the cast turns NaN into 0.
+            *code = (value / scale).round_ties_even() as i8;
+        }
+        scale_bytes.copy_from_slice(&scale.to_le_bytes().map(|byte| byte as i8));
+    }
+
+    #[inline(always)]
+    fn scale(row: &[Self], dim: usize) -> f32 {
+        f32::from_le_bytes(std::array::from_fn(|i| row[dim + i] as u8))
+    }
+}
+
 /// `a * b + c`. Fused only where the target has the instruction, because
 /// `f32::mul_add` is a slow library call everywhere else.
 #[inline(always)]
@@ -97,20 +168,21 @@ fn sum_lanes(mut lanes: [f32; LANES]) -> f32 {
     lanes[0]
 }
 
-/// Dot products of `a` with every row of `rows`.
+/// Dot products of `a` with the start of every row of `rows`, which are `row_len`
+/// long.
 #[inline(always)]
-fn dot_rows<A: Widen, B: Widen>(a: &[A], rows: &[B], out: &mut [f32]) {
+fn dot_rows<A: Widen, B: Widen>(a: &[A], rows: &[B], row_len: usize, out: &mut [f32]) {
     let dim = a.len();
     let (outs, rest) = out.as_chunks_mut::<TOKENS_PER_BLOCK>();
-    let (blocks, rest_rows) = rows.split_at(outs.len() * TOKENS_PER_BLOCK * dim);
+    let (blocks, rest_rows) = rows.split_at(outs.len() * TOKENS_PER_BLOCK * row_len);
     for (out, block) in outs
         .iter_mut()
-        .zip(blocks.chunks_exact(TOKENS_PER_BLOCK * dim))
+        .zip(blocks.chunks_exact(TOKENS_PER_BLOCK * row_len))
     {
-        *out = dot(a, std::array::from_fn(|i| &block[i * dim..][..dim]));
+        *out = dot(a, std::array::from_fn(|i| &block[i * row_len..][..dim]));
     }
-    for (out, row) in rest.iter_mut().zip(rest_rows.chunks_exact(dim)) {
-        [*out] = dot(a, [row]);
+    for (out, row) in rest.iter_mut().zip(rest_rows.chunks_exact(row_len)) {
+        [*out] = dot(a, [&row[..dim]]);
     }
 }
 
@@ -132,7 +204,7 @@ pub fn linear(weights: &Matrix, x: &[f32], out: &mut [f32]) {
                     let first_row = task * rows_per_task;
                     for (i, out) in out.chunks_exact_mut(tokens).enumerate() {
                         weights.read_row(first_row + i, row);
-                        dot_rows(row, x, out);
+                        dot_rows(row, x, cols, out);
                     }
                 },
             );
@@ -224,8 +296,8 @@ pub fn rotate(x: &mut [f32], rotation: &[f32], head_dim: usize) {
     }
 }
 
-/// Keys and values that attention reads, laid out as
-/// `[kv_head][position][head_dim]` with room for `capacity` positions.
+/// Keys and values that attention reads, laid out as `[kv_head][position][row]`
+/// with room for `capacity` positions. [`Stored`] describes a row.
 pub struct KeysValues<'a, T> {
     pub keys: &'a [T],
     pub values: &'a [T],
@@ -237,7 +309,7 @@ pub struct KeysValues<'a, T> {
 ///
 /// `queries` and `out` are `[token][head][head_dim]`, and the first token is at
 /// `first_position`. Each token sees itself and every earlier position.
-pub fn attention<T: Widen + Sync>(
+pub fn attention<T: Stored>(
     queries: &[f32],
     cached: &KeysValues<T>,
     first_position: usize,
@@ -247,6 +319,7 @@ pub fn attention<T: Widen + Sync>(
 ) {
     let scale = 1.0 / (head_dim as f32).sqrt();
     let heads_per_kv = heads / cached.kv_heads;
+    let row_len = T::row_len(head_dim);
     let last_position = first_position + queries.len() / (heads * head_dim);
 
     out.par_chunks_exact_mut(head_dim)
@@ -256,21 +329,22 @@ pub fn attention<T: Widen + Sync>(
             || vec![0.0; last_position],
             |scores, (i, (out, query))| {
                 let (token, head) = (i / heads, i % heads);
-                let start = head / heads_per_kv * cached.capacity * head_dim;
+                let start = head / heads_per_kv * cached.capacity * row_len;
                 let visible = first_position + token + 1;
-                let keys = &cached.keys[start..][..visible * head_dim];
-                let values = &cached.values[start..][..visible * head_dim];
+                let keys = &cached.keys[start..][..visible * row_len];
+                let values = &cached.values[start..][..visible * row_len];
                 let scores = &mut scores[..visible];
 
-                dot_rows(query, keys, scores);
-                for score in scores.iter_mut() {
-                    *score *= scale;
+                dot_rows(query, keys, row_len, scores);
+                for (score, key) in scores.iter_mut().zip(keys.chunks_exact(row_len)) {
+                    *score *= scale * T::scale(key, head_dim);
                 }
                 softmax(scores);
                 out.fill(0.0);
-                for (score, value) in scores.iter().zip(values.chunks_exact(head_dim)) {
+                for (score, value) in scores.iter().zip(values.chunks_exact(row_len)) {
+                    let weight = score * T::scale(value, head_dim);
                     for (out, value) in out.iter_mut().zip(value) {
-                        *out = mul_add(*score, value.widen(), *out);
+                        *out = mul_add(weight, value.widen(), *out);
                     }
                 }
             },
@@ -348,7 +422,7 @@ mod tests {
             let a = noise(len, 1);
             let rows = noise(7 * len, 2);
             let mut together = vec![0.0; 7];
-            dot_rows(&a, &rows, &mut together);
+            dot_rows(&a, &rows, len, &mut together);
             for (row, together) in rows.chunks(len).zip(together) {
                 assert_eq!(dot(&a, [row]), [together]);
             }
@@ -401,6 +475,28 @@ mod tests {
         let mut later = original[3 * dim..].to_vec();
         rotate(&mut later, &rotation(1e4, dim, 3, 2), dim);
         assert_eq!(later, all[3 * dim..]);
+    }
+
+    #[test]
+    fn bytes_are_within_half_a_step() {
+        let mut values = noise(24, 8);
+        values[5] = -3.0;
+        for factor in [1.0, 1e-20, 1e20] {
+            let values: Vec<f32> = values.iter().map(|v| v * factor).collect();
+            let mut row = vec![0i8; i8::row_len(values.len())];
+            i8::write(&mut row, &values);
+            let scale = i8::scale(&row, values.len());
+            assert_eq!(row[5], -127, "the largest value uses the whole range");
+            let read: Vec<f32> = row.iter().map(|code| *code as f32 * scale).collect();
+            assert_close(&read[..values.len()], &values, 0.501 * 3.0 / 127.0 * factor);
+        }
+    }
+
+    #[test]
+    fn a_row_of_zeros_stays_zero_in_bytes() {
+        let mut row = vec![1i8; i8::row_len(8)];
+        i8::write(&mut row, &[0.0; 8]);
+        assert_eq!(row, [0; 12]);
     }
 
     #[test]

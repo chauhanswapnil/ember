@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::backend::Precision;
 use crate::error::{Error, Result, bail};
 use crate::model::{Input, Logits, Model};
+use crate::safetensors::SafeTensors;
 use crate::tensor::{F16, Matrix};
 
 const GROUP: usize = 32;
@@ -45,8 +46,10 @@ pub fn quantise(from: &Path, to: &Path, calibration: &[u32]) -> Result<()> {
         }
         tensors.extend(quantise_matrix(&name, matrix, importance.of(input)));
     }
-    for (name, values) in model.vectors() {
-        tensors.push(Tensor::half(name, vec![values.len()], values));
+    let checkpoint = SafeTensors::open(&from.join("model.safetensors"))?;
+    for (name, len) in model.vectors() {
+        let values = checkpoint.vector(&name, len)?;
+        tensors.push(Tensor::half(name, vec![len], &values));
     }
 
     let write = |result: std::io::Result<()>| result.map_err(|e| Error::in_file(to, e));

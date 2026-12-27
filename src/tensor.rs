@@ -62,12 +62,6 @@ impl F16 {
     }
 }
 
-impl From<f32> for F16 {
-    fn from(value: f32) -> Self {
-        F16::from_f32(value)
-    }
-}
-
 /// Types that any correctly sized and aligned bytes are a valid value of.
 ///
 /// # Safety

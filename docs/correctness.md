@@ -47,8 +47,9 @@ have limits of their own:
 | --- | --- | --- |
 | 32-bit | 0.0005, as for the CPU | 0.002 |
 | 16-bit | 0.05 | 0.1 |
+| 8-bit | 3.6 | 3.6 |
 
-The first is unchanged. The other three were set after the first run on a GPU
+The first is unchanged. The next three were set after the first run on a GPU
 failed the limit of 0.0005, once we knew why:
 
 - **Cache on and off.** This check covers every logit at every generated position,
@@ -62,7 +63,19 @@ failed the limit of 0.0005, once we knew why:
   with the cache on against off. Metal's differences were 0.018 and 0.045. The
   limits are about three times the CPU's figures.
 
-The 32-bit check is the one that shows the kernels are right.
+The limits for 8 bits were set before the first run on a GPU, in the same way. A step
+is up to 16 times as large, and changing cached values by a millionth moves the CPU's
+own logits by up to 1.2, with the cache on or off. The greedy output then
+often takes another turn, always where the top two logits were within 0.083. So a
+near-tie is allowed a gap of 0.25 here, a limit added after the first GPU run, in which
+the largest gap was 0.12. Metal's logits differed from the CPU's by up to 1.2, or 0.49
+with the cache on against off.
+
+Limits that wide catch only gross errors. The 32-bit check shows that the shared kernels
+are right. For the cache formats, `cargo test` gives both backends the same queries,
+keys and values, so that nothing has been magnified yet: attention agrees within
+0.00002 with every format. What 8 bits do to quality is measured with
+[perplexity](quantisation.md#the-8-bit-cache).
 
 ## Tokeniser
 
