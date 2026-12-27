@@ -60,13 +60,17 @@
 <p>With 4 bits there are only 16 possible values, so each weight is moved to the nearest one. Try it on a few weights:</p>
 <div class="visual" data-visual="bits"></div>
 <p>To lose less, Ember cuts the weights into groups of 32, and gives each group its own ruler: a start and a step size. The model gets three times smaller, and its guesses hardly change.</p>
+<h2>The cache can shrink too</h2>
+<p>The same trick works on the keys and values in the cache (lesson 7). Ember normally stores them in 16 bits. If you ask for it, it uses 8: each key and each value becomes 128 whole numbers from −127 to 127, plus one step size.</p>
+<p>In the long recorded session on this Mac, the most memory Ember needed at any moment fell from 4.1 GB to 2.2 GB. It isn't free: the model guesses slightly worse, by less than 1%, and replies came about 6% slower. So 16 bits stays the normal setting, and 8 is for when memory is short.</p>
 <h2>Will it fit?</h2>
-<p>You need room for the weights <em>and</em> the cache, and the system wants some too. Try the 9B model with 16 bits, then with 4:</p>
+<p>You need room for the weights <em>and</em> the cache, and the system wants some too. Try the 9B model with 16 bits, then with 4. Then make the context long and switch the cache to 8 bits:</p>
 <div class="visual" data-visual="fit"></div>
 <p>"Context" here means how long the chat gets. Ember takes the cache's memory bit by bit (lesson 7), so a chat can start out fitting and outgrow the Mac later. Plan for the longest chat you want.</p>
 <p>If it doesn't fit, the Mac starts to <b>swap</b>: it moves memory to the disk and back. Everything then becomes painfully slow.</p>
-<div class="ember">In Ember: <a href="src-quantise-rs.html"><code>src/quantise.rs</code></a> makes the 4-bit files. Part 4 of the guide lets you make your own.</div>
+<div class="ember">In Ember: <a href="src-quantise-rs.html"><code>src/quantise.rs</code></a> makes the 4-bit files. Part 4 of the guide lets you make your own. The 8-bit cache is the option <code>--cache-bits 8</code>.</div>
 <details><summary>Check yourself: about how large is a 4-billion-weight model in 4 bits?</summary><p>4 billion × 4 bits is 16 billion bits, or 2 GB. With the rulers it is a little more. The Qwen3-4B file is 2.26 GB.</p></details>
+<details><summary>Check yourself: a short chat and a very long one. Where does an 8-bit cache help more?</summary><p>In the long one. In a short chat the cache is small next to the weights, so halving it saves little.</p></details>
 
 <footer><button class="done" data-part="basics-08.html">Mark as done</button><a href="basics-09.html">Next: What makes it fast or slow</a></footer><script src="basics.js"></script>
 </article></main>

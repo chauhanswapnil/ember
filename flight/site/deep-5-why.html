@@ -69,9 +69,8 @@ bold rewrites was cheap.</p>
 <p>The model file is <em>memory-mapped</em>: the system loads pages when they are touched and can
 drop them again when memory is short, since the file still has them. Weights copied to
 normal memory would have to be written to swap instead.</p>
-<p>On Metal the GPU reads the same pages with no copy. That is why Ember's peak footprint
-is 208 MB where MLX has 1,328 MB on the same weights. Add 0.37 GB of mapped weights to
-Ember's for a fair comparison. It is still less than half.</p>
+<p>On Metal the GPU reads the same pages with no copy. With a 512-token prompt Ember takes
+573 MB in all, weights included, where llama.cpp takes 996 MB and MLX 1,329 MB.</p>
 <p>The price: files must be aligned, so some need <code>scripts/align.py</code> first.</p>
 <h2>Backends made of big operations</h2>
 <p>The <code>Backend</code> trait in <a href="src-backend-rs.html"><code>src/backend.rs</code></a> has no &quot;multiply two tensors&quot;. It has whole
@@ -81,6 +80,7 @@ its scores. Large operations leave room for a backend to be clever inside.</p>
 <p>The price: a new model with a new kind of attention needs a new operation, in every
 backend.</p>
 <h2>The speed work, including what failed</h2>
+<h3>First round</h3>
 <p>The first Metal version was correct and slow: 1,060 tokens/s on a 3,968-token prompt,
 against 2,435 for the fastest engine measured then. Profiling showed 73 to 77% of GPU time
 in attention, so that is where the work went.</p>
@@ -127,10 +127,18 @@ in attention, so that is where the work went.</p>
 </tbody>
 </table></div>
 <p>About half of the ideas failed, and the failures looked as sensible as the
-successes beforehand. The end result is 1,423 tokens/s on the long prompt, 62% of MLX. The other
-three measurements are within 25% of the fastest engine.</p>
+successes beforehand. This round ended at 1,423 tokens/s on the long prompt, 62% of MLX.</p>
 <p><strong>Lesson:</strong> change one thing, measure, and keep the table. A failed idea that is written
 down saves you from trying it again.</p>
+<h3>Second round, and a wrong guess</h3>
+<p>Our notes said that MLX was probably ahead because it multiplies 16-bit numbers where Ember
+used 32-bit ones. Tried on the matrices, that made nothing faster. The real cause was that prompt
+attention needed more registers than the GPU has, and kept the rest in slow memory. The hunt is
+in <a href="deep-3-kernels.html">Reading the GPU kernels</a>.</p>
+<p>The long prompt now runs at 1,859 tokens/s, 81% of MLX, and all four speed measurements are
+within 25% of the fastest engine. Reading the prompts of the long session below takes 37%
+less time.</p>
+<p><strong>Lesson:</strong> a likely reason is still a guess until you test it, even in your own notes.</p>
 <h2>What the long session taught</h2>
 <p>A recorded agent session of 32 turns and 34,000 tokens (<a href="docs-session-md.html"><code>docs/session.md</code></a>) changed the
 priorities:</p>
@@ -145,7 +153,7 @@ Four such turns took 42% of all reading time. No kernel work would have shown th
 <p><strong>Lesson:</strong> benchmarks of 512 tokens say little about real use.</p>
 <h2>Growing the cache, and a surprise</h2>
 <p>So the first change was to take memory as the cache fills, 256 tokens at a time. The
-footprint after the first turn fell from 4,130 MB to 192 MB. The output is the
+footprint after the first turn fell from 4,130 MB to 309 MB. The output is the
 same, and growing takes under 2% of the writing time.</p>
 <p>The obvious way is to allocate a larger buffer, copy, and free the old one, one layer at a
 time. On paper that needs one spare layer. On the Mac the peak <em>rose</em> to 5,719 MB,
@@ -153,11 +161,25 @@ because macOS goes on counting memory that the GPU has just used for up to a sec
 after it is freed. The version that stayed reserves <em>addresses</em> for the longest
 conversation, which takes no memory, and makes a longer buffer over the same
 pages each time. <code>grow_cache</code> in <a href="src-metal-rs.html"><code>src/metal.rs</code></a> does this.</p>
-<p>What it does not fix is the end of a long session, which still needs 4.1 GB in all.</p>
+<p>What it does not fix is the end of a long session, which still needs 4.1 GB.</p>
 <p><strong>Lesson:</strong> measure the peak on the real machine. The sum on paper left out the system.</p>
+<h2>The meter was wrong too</h2>
+<p>The first figure we wrote down for that change was 192 MB, not 309. macOS leaves memory
+that only the GPU has used out of a program's footprint, and the newest part of the cache was
+exactly that. <code>ember bench</code> once showed 162 MB where 633 MB was right. Now the CPU
+writes to every new page first (<code>touch</code> in <a href="src-metal-rs.html"><code>src/metal.rs</code></a>), so macOS counts it.</p>
+<p>llama.cpp has the same blind spot, so comparing footprints was unfair as well.
+<code>scripts/memory_probe.c</code> asks the system which pages are really in memory, for any engine.</p>
+<p><strong>Lesson:</strong> when a number looks too good, check the instrument.</p>
+<h2>The cache in 8 bits</h2>
+<p>This helps at the end of a session too: the peak fell from 4,140 MB to 2,231 MB. The price
+is 0.1% to 0.7% more perplexity and replies that are about 6% slower. We had expected them to
+get faster, since there is less to read. So it is an option, <code>--cache-bits 8</code>, and
+not the default. How it works is in <a href="deep-4-numbers.html">Numbers in few bits</a>.</p>
 <h2>What comes next</h2>
-<p>Growing the cache was first on the list and is done. Then, in order: an 8-bit cache, faster
-prompt attention, and reading the shortened conversation while the user is thinking.</p>
+<p>Three things on the list from the long session are done: the growing cache, the 8-bit cache
+and faster prompt attention. The fourth is open: reading the shortened conversation while the user
+is thinking. The next step is larger models, such as Qwen3-4B, within 8 GB.</p>
 <p><strong>Think about it.</strong> Would you choose the same order? What would you measure to
 argue for another? If only one part of Ember became a library for others to use, which
 would you pick, and what would its functions be? Write half a page before you read

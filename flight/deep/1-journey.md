@@ -24,16 +24,17 @@ row per token. This is done on the CPU even with Metal, since it only copies fiv
 
 ## 3. Attention, in each of 28 layers
 
-`Layer::attend`, line by line:
+The first half of `Layer::run`, line by line:
 
 | Step | Shape after it | Why |
 | --- | --- | --- |
 | `rms_norm(x)` | 5 x 1024 | keeps numbers in a steady range, so that 28 layers can be stacked |
-| `linear(query, h)` | 5 x 2048 | 16 heads of 128: what each token looks for |
 | `linear(key, h)` | 5 x 1024 | 8 heads of 128: what each token offers to be found by |
+| `prepare_heads` on the keys | same | normalises each head, then rotates it by its position |
 | `linear(value, h)` | 5 x 1024 | 8 heads of 128: what it hands over when found |
-| `prepare_heads` on queries and keys | same | normalises each head, then rotates it by its position |
-| `attention` | 5 x 2048 | stores keys and values in the cache, scores, softmax, weighted sum |
+| `store` | | puts keys and values in the cache |
+| `linear(query, h)`, then `prepare_heads` | 5 x 2048 | 16 heads of 128: what each token looks for |
+| `attention` | 5 x 2048 | scores against the cache, softmax, weighted sum |
 | `linear(attention_output)` | 5 x 1024 | mixes what the heads found |
 | `add(x, ...)` | 5 x 1024 | adds it to `x` |
 
@@ -57,7 +58,12 @@ thought to sit here. That includes facts such as which city is a capital.
 
 ## 5. Vector to scores
 
-Only the last row is needed: `last_row` keeps **1 x 1024**. `Model::logits` normalises
+Only the last token's scores are needed, so the last layer is special. It stores all five
+keys and values, because later tokens will need them. Then `last_row` keeps **1 x 1024**, and
+only that row goes on through attention and feed-forward. The work for the other four
+would never be read. On a long prompt, skipping it saves 3%.
+
+`Model::logits` normalises
 it and multiplies by the output matrix, giving **1 x 151,936** scores. In this model
 the output matrix *is* the embedding matrix ("tied" embeddings), so a score says how
 much `x` looks like each token's own vector.
@@ -87,9 +93,10 @@ Check it against the file: 596 M weights at 5 bits each is 372.5 MB, and
 `ls -l models/Qwen3-0.6B-4bit` shows 372.7 MB. The rest is normalisation weights and
 the header.
 
-**Try it.** After each step in `attend`, add a line such as
+**Try it.** After each step in the first half of `run`, add a line such as
 `eprintln!("queries {}", backend.read(&queries)?.len());`. Run a
-five-token prompt on the CPU with `--max-tokens 1`, and check every shape above. Then
+five-token prompt on the CPU with `--max-tokens 1`, and check every shape above. In the last layer the queries
+have one row and not five. Then
 do the weight count for Qwen3-4B from its `config.json`. Its file has groups of 64
 weights and not 32, so it takes 4.5 bits per weight. You should get about 4,022 M
 weights and 2,263 MB.

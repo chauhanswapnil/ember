@@ -4,11 +4,11 @@ A path through inference and through this code, for about 16 hours without
 internet. Each part has something to read, something to run and something to
 change. Parts 1 to 4 build on each other. After those, pick what you like.
 
-Everything runs from the top folder of the repository, on the branch `flight`.
+Everything runs from the top folder of the repository, on the branch `learning`.
 
 ```sh
 cd ~/Desktop/personal/ember
-git status            # should say: On branch flight
+git status            # should say: On branch learning
 cargo build --release --offline --bins --examples
 ```
 
@@ -290,6 +290,7 @@ would the whole thing be? (That limit is *Amdahl's law*.)
 part 3. Write down a prediction first.
 
 - `ATTENTION_SIMDGROUPS` in `src/metal.rs`: 8, 16, 32.
+- `BATCH_SIMDGROUPS` in the same file: 4, 16. `docs/metal.md` has our results for this one.
 - `BATCH` in the Metal `impl Backend`: 64, 128, 1024.
 - `KERNELS_PER_COMMAND_BUFFER`: 1, 16, 512.
 
@@ -353,8 +354,10 @@ No solutions here. These are real gaps in Ember.
 - **Your own viewer.** Print which earlier tokens a head attends to. Start from
   `scores` in `attention` in `src/ops.rs`. Some heads look at the previous token,
   some at the first one, and some find earlier copies of the current word.
-- **Another cache.** With `--cache-bits 32` against 16, how much do perplexity and
-  memory change? What would an 8-bit cache need?
+- **An even smaller cache.** Measure `--cache-bits` 32, 16 and 8 with `perplexity`, and 16 and 8
+  with `session`. Eight bits cost a little quality, nearly all of it from the keys. Keys in
+  10 bits would avoid that, but they don't fit whole bytes. How would you store them?
+  `docs/quantisation.md` has our measurements.
 
 Note down what you find, with the numbers and the commands. It is worth bringing
 back.

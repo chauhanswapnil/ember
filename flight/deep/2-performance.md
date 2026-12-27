@@ -58,27 +58,35 @@ Bytes read per new token: 373 MB of weights plus 0.115 MB for each cached token.
 
 | Context | Bytes per token | Limit at 120 GB/s | Measured | Share of the limit |
 | --- | --- | --- | --- | --- |
-| 512 | 432 MB | 278 tokens/s | 146 | 53% |
-| 3,968 | 828 MB | 145 tokens/s | 94 | 65% |
+| 512 | 432 MB | 278 tokens/s | 156 | 56% |
+| 3,968 | 828 MB | 145 tokens/s | 95 | 66% |
 
 `docs/metal.md` has the measurements. The share is higher with more context, because
 fixed costs (starting kernels, waiting for the GPU, choosing the token on the CPU)
-matter less when each token takes longer. MLX reaches 178 at 512, so there is room.
+matter less when each token takes longer. MLX reaches 204 at 512, so there is room.
 
 At 34,000 tokens of context the cache alone is 3.9 GB for *every* token written. Now
 look at the last row of the first long table in `docs/session.md`: 18 tokens/s, where
-the limit is 28. No matrix kernel can fix that. Only a smaller cache, or reading less of it, can.
+the limit is 28. No matrix kernel can lift that limit. Only a smaller cache, or reading less of it,
+can.
+
+**When the prediction fails.** An 8-bit cache halves those bytes, so this model says that
+replies should get faster. Measured over the whole session, they got 6% *slower*. The limit
+did go up, but Ember was not at the limit: at 18 of 28 something else was holding it back, and
+the 8-bit kernel has more to do for each number, such as multiplying by a scale. We have not
+measured which part costs the time. A limit tells you what is impossible. It does not
+promise that you get closer by raising it.
 
 ## Predict the prompt speed
 
-512 tokens at 2,413 per second. The layers take 440 M multiply-adds per token, and
+512 tokens at 2,754 per second. The layers take 440 M multiply-adds per token, and
 attention over 256 earlier tokens on average adds 29 M:
 
 ```
-2,413 x 469 M x 2 = 2.3 trillion operations per second
+2,754 x 469 M x 2 = 2.6 trillion operations per second
 ```
 
-That is a bit over half of the estimated peak, which is respectable. MLX gets to about 2.8.
+That is about two thirds of the estimated peak, which is respectable. MLX gets to about 2.8.
 
 ## Amdahl's law
 
@@ -94,6 +102,11 @@ session, with the first Metal version. Twice as fast:
 1 / (0.23 + 0.385) = 1.63 times faster overall. Infinitely fast: 4.3 times. For
 matrix multiplication, at 21%, even infinitely fast gives only 1.27. That is why the
 work went into attention.
+
+A later round shows the law at work. On a 3,968-token prompt attention took 52% of the GPU
+time (1,446 of 2,777 ms), and a new kernel did it in 783 ms, 1.85 times faster. The law says
+1 / (0.48 + 0.52 / 1.85) = 1.31 for the whole. Measured: 1.33, because the matrices got a
+little faster as well. Now matrices take 58%, so the next big gain has to come from them.
 
 ## Latency, throughput and what people feel
 

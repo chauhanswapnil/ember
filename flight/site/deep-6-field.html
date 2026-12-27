@@ -103,7 +103,7 @@ and the other bandwidth.</li>
 <li><strong>Fewer key-value heads:</strong> multi-query (1) and grouped-query attention (Qwen3: 8 for
 16 query heads). Decided when the model is trained.</li>
 <li><strong>Latent attention</strong> (DeepSeek): stores a compressed form of keys and values.</li>
-<li><strong>Fewer bits:</strong> 8 or 4 bits per value.</li>
+<li><strong>Fewer bits:</strong> 8 or 4 bits per value. Ember has 8, with <code>--cache-bits 8</code>.</li>
 <li><strong>Sliding windows:</strong> some layers only see the last few thousand tokens.</li>
 <li><strong>Linear attention and state-space models:</strong> a state of fixed size replaces the
 cache, in some or most layers. Exact recall of old text is what suffers.</li>

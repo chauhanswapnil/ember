@@ -48,7 +48,7 @@ Compute-bound, so the aim is to keep the multipliers busy.
 
 Each SIMD-group keeps 8 running sums (2 x 4 blocks). Trying to do more per group was
 about 5 times *slower*: the likely reason is that the registers ran out, and
-the values then go to memory. More work per pass is only better until it no longer fits.
+the values then go to memory. The same trouble comes back in `attend_batch` below. More work per pass is only better until it no longer fits.
 
 ## `attend_one`: one query against the whole cache
 
@@ -79,19 +79,44 @@ all of them and reads the cache once. That alone made writing 21% faster after a
 
 ## `attend_batch`: a whole prompt against the cache
 
-This does the same for 64 tokens at a time, as matrix products:
+This does the same for 32 tokens at a time, as matrix products. Eight SIMD-groups work in
+four pairs, and each pair takes 8 tokens. A query, key or value has 128 numbers: one of the
+pair takes the first 64, and the other takes the rest.
 
-1. Copy 32 keys to threadgroup memory. All four SIMD-groups use them.
-2. Scores: queries (16 tokens) times keys (32 positions), in 8x8 blocks.
-3. The running softmax, one per token. `visible` hides positions in a token's future.
-4. Copy 32 values, multiply the weights by them, and add to the sums.
+1. Copy 32 keys to threadgroup memory. All eight SIMD-groups use them.
+2. Scores: queries (8 tokens) times keys (32 positions), in 8x8 blocks. Each of the pair
+   gets half of every score, because it has half of the numbers.
+3. Each adds up the two halves for 4 of the tokens and runs the softmax for those.
+   `visible` hides positions in a token's future.
+4. Copy 32 values, multiply the weights by them, and add to the sums. Each of the pair
+   again does its own 64 numbers.
 
-Rescaling a block's rows is a product with a *diagonal* matrix. It is skipped when no
-token found a new highest score, which is the usual case after a while.
+The running softmax is lazier than the one above. It lets a score rise up to 16 above the
+one it measures from (`HEADROOM`) before it scales the sums down. A weight is then at
+most e^16, about 9 million, which a float holds easily. Scaling the rows of a block is a product with a
+*diagonal* matrix, and now it is rarely needed.
 
-For a 4,000-token prompt this kernel is the bottleneck. Three ideas in
-`docs/metal.md` have not been tried: 16-bit floats in the products, splitting it so
-that fewer sums stay in registers, and working on two heads at once.
+### The hunt for the lost registers
+
+An earlier version gave 16 tokens to each SIMD-group and kept 32 matrices of running sums.
+It was much slower than MLX, and our guess was that MLX's 16-bit numbers were the
+reason. They were not. The kernel needed more registers than there are, so the GPU kept
+the rest in memory: a *stack* for every thread. Splitting each head over a pair leaves 8
+sums per SIMD-group, and those fit.
+
+Metal never says that this happens. What gave it away was the program's memory, which rose
+by about 20 MB when the kernel first ran. A version that also held the queries in
+registers took 23% longer for the same reason, so they are now read when they are needed.
+
+Attention for a 3,968-token prompt went from 1,446 to 783 ms. The larger share is now
+`linear_batch`, where six ideas brought nothing: they are in `docs/metal.md`.
+
+## The three kinds of cache
+
+The cache holds 16-bit floats, 32-bit floats or 8-bit codes, and the attention kernels are
+written once for all of them. `Floats` and `Bytes` say how a row is stored, and the compiler
+makes one version of the kernel for each. A row of `Bytes` ends with its scale. A dot
+product with a whole row can then be done on the codes, with one multiplication by the scale at the end.
 
 ## How the CPU side drives it
 

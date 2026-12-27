@@ -147,6 +147,117 @@ passes all 11 prompts of the <a href="docs-correctness-md.html">correctness chec
 0.00015, 256 identical greedy tokens each, and equal output with the cache on and
 off. <code>cargo test</code> repeats this on a tiny model. The check uses a 32-bit cache, as
 the reference does.</p>
+<h2>The 8-bit cache</h2>
+<p><code>--cache-bits 8</code> stores each head's key and value as whole numbers from -127 to 127
+with one 32-bit scale: 132 bytes for 128 numbers instead of 256, or 52%.</p>
+<p>Perplexity with 4-bit weights, on the M4's GPU, 2026-12-27. The change is paired, token
+by token, with its standard error.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Text</th>
+<th>Windows</th>
+<th>16-bit cache</th>
+<th>8-bit cache</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Qwen3-0.6B</td>
+<td>WikiText-2 test</td>
+<td>64 of 1,024</td>
+<td>24.73</td>
+<td>24.90</td>
+<td>+0.66% ± 0.07</td>
+</tr>
+<tr>
+<td>Qwen3-0.6B</td>
+<td>WikiText-2 test</td>
+<td>4 of 16,384</td>
+<td>18.57</td>
+<td>18.68</td>
+<td>+0.58% ± 0.08</td>
+</tr>
+<tr>
+<td>Qwen3-0.6B</td>
+<td>agent session</td>
+<td>1 of 34,000</td>
+<td>4.640</td>
+<td>4.647</td>
+<td>+0.14% ± 0.11</td>
+</tr>
+<tr>
+<td>Qwen3-4B</td>
+<td>agent session</td>
+<td>1 of 16,384</td>
+<td>3.964</td>
+<td>3.990</td>
+<td>+0.66% ± 0.11</td>
+</tr>
+</tbody>
+</table></div>
+<p>The cost shows no clear growth with the length of the context. Going from full precision
+to 4-bit weights costs 5.6% on WikiText, about nine times as much.</p>
+<p>Nearly all of it comes from the keys. Qwen3 multiplies each dimension of a key by a
+learned weight, and in some layers one weight is 40 times the typical one. That
+dimension sets the scale and leaves the others with a few steps each. So the model
+moves the weights from the keys to the queries when it loads: <code>balance</code> in
+<a href="src-model-rs.html">model.rs</a>. It uses powers of two, so no result changes unless the
+cache rounds.</p>
+<p>On the CPU, WikiText in windows of 1,024. The first four rows use 4 windows and the
+rest use 8, so compare them only roughly:</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>8-bit parts</th>
+<th>Scale for every</th>
+<th>Balanced</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>values</td>
+<td>128</td>
+<td></td>
+<td>+0.02% ± 0.02</td>
+</tr>
+<tr>
+<td>keys</td>
+<td>128</td>
+<td>no</td>
+<td>+3.9% ± 0.8</td>
+</tr>
+<tr>
+<td>keys</td>
+<td>32</td>
+<td>no</td>
+<td>+1.5% ± 0.5</td>
+</tr>
+<tr>
+<td>both</td>
+<td>32</td>
+<td>yes</td>
+<td>+0.66% ± 0.14</td>
+</tr>
+<tr>
+<td>both (chosen)</td>
+<td>128</td>
+<td>yes</td>
+<td>+0.58% ± 0.15</td>
+</tr>
+<tr>
+<td>both, but 10-bit keys</td>
+<td>128</td>
+<td>yes</td>
+<td>+0.04% ± 0.04</td>
+</tr>
+</tbody>
+</table></div>
+<p>With 10-bit keys the cost would all but vanish, for 58% of the 16-bit cache instead of
+52%. They do not fit whole bytes, so they need more complicated kernels.</p>
 <h2>What did not help</h2>
 <p>Measured on 12 windows of WikiText, where full precision scores 23.06:</p>
 <div class="wide"><table>

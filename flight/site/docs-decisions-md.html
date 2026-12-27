@@ -73,15 +73,27 @@ queue work and only wait when the logits are read.</p>
 <h2>The Metal kernels are compiled when the program starts</h2>
 <p>The source is built into the binary, and the system compiles it. Compiling them
 ahead of time needs Xcode, while the rest only needs the command-line tools.</p>
+<p>Only the kernels that a model and its cache use are prepared. <code>attend_batch</code> is prepared
+for one head size, which made it 4% faster.</p>
 <h2>Metal reads the weights from the mapped file</h2>
 <p>The GPU gets a buffer over the file's own pages, so the weights are not copied.
 Files have to be aligned for this, which ours are. Some that MLX writes are not:
 <code>scripts/align.py</code> pads their header, once, instead of copying gigabytes of
 weights into memory at every start.</p>
-<h2>The KV cache is 16-bit, or 32-bit for checking</h2>
+<h2>The KV cache is 16-bit, with 8 bits to save memory and 32 for checking</h2>
 <p>At 4,096 tokens the cache takes 0.47 GB in 16-bit floats and twice that in 32-bit.
 The 32-bit one stays because the reference uses 32-bit floats throughout, so
 <code>ember verify</code> needs it for a tight tolerance.</p>
+<p>The 8-bit one roughly halves the memory again, for a <a href="docs-quantisation-md.html">small loss of
+quality</a> and slightly slower replies on Metal, so it is
+a choice (<code>--cache-bits 8</code>) and not the default.</p>
+<ul>
+<li><strong>One scale for each head's key and value.</strong> A score is then one product of whole rows
+and a multiplication by the scale. Once the keys are balanced, a scale for every 32
+numbers was no better.</li>
+<li><strong>The scale sits at the end of its row.</strong> Growing or cutting back the cache then works
+as it does for floats, with no second buffer to keep in step.</li>
+</ul>
 <h2>The KV cache grows by 256 positions at a time</h2>
 <p>Reserving a full-length conversation up front took 4.1 GB on the first turn of a long
 session. Now a cache starts with room for 256 positions and is extended to the next
@@ -103,6 +115,10 @@ Copying to new buffers looked simpler, with one layer's cache as the expected ex
 In a 34,000-token session it took 1.5 GB extra instead: macOS counts memory that
 the GPU has just used for some time after it is freed, up to a second, and nothing
 that we tried made it let go sooner.</li>
+<li><strong>The CPU writes to every new page first.</strong> Otherwise macOS leaves the pages that only
+the GPU uses out of the footprint. <code>ember bench</code> then reported 162 MB instead of
+633 MB. It takes no extra memory, because the GPU brings in the whole buffer anyway,
+and no time that we could measure over a full session.</li>
 <li><strong>Cutting the cache back keeps its memory.</strong> In an agent session the next prompt
 usually fills it again.</li>
 </ul>

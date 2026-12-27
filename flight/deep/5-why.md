@@ -24,9 +24,8 @@ The model file is *memory-mapped*: the system loads pages when they are touched 
 drop them again when memory is short, since the file still has them. Weights copied to
 normal memory would have to be written to swap instead.
 
-On Metal the GPU reads the same pages with no copy. That is why Ember's peak footprint
-is 208 MB where MLX has 1,328 MB on the same weights. Add 0.37 GB of mapped weights to
-Ember's for a fair comparison. It is still less than half.
+On Metal the GPU reads the same pages with no copy. With a 512-token prompt Ember takes
+573 MB in all, weights included, where llama.cpp takes 996 MB and MLX 1,329 MB.
 
 The price: files must be aligned, so some need `scripts/align.py` first.
 
@@ -41,6 +40,8 @@ The price: a new model with a new kind of attention needs a new operation, in ev
 backend.
 
 ## The speed work, including what failed
+
+### First round
 
 The first Metal version was correct and slow: 1,060 tokens/s on a 3,968-token prompt,
 against 2,435 for the fastest engine measured then. Profiling showed 73 to 77% of GPU time
@@ -58,11 +59,23 @@ in attention, so that is where the work went.
 | Larger batches | nothing |
 
 About half of the ideas failed, and the failures looked as sensible as the
-successes beforehand. The end result is 1,423 tokens/s on the long prompt, 62% of MLX. The other
-three measurements are within 25% of the fastest engine.
+successes beforehand. This round ended at 1,423 tokens/s on the long prompt, 62% of MLX.
 
 **Lesson:** change one thing, measure, and keep the table. A failed idea that is written
 down saves you from trying it again.
+
+### Second round, and a wrong guess
+
+Our notes said that MLX was probably ahead because it multiplies 16-bit numbers where Ember
+used 32-bit ones. Tried on the matrices, that made nothing faster. The real cause was that prompt
+attention needed more registers than the GPU has, and kept the rest in slow memory. The hunt is
+in `flight/deep/3-kernels.md`.
+
+The long prompt now runs at 1,859 tokens/s, 81% of MLX, and all four speed measurements are
+within 25% of the fastest engine. Reading the prompts of the long session below takes 37%
+less time.
+
+**Lesson:** a likely reason is still a guess until you test it, even in your own notes.
 
 ## What the long session taught
 
@@ -81,7 +94,7 @@ priorities:
 ## Growing the cache, and a surprise
 
 So the first change was to take memory as the cache fills, 256 tokens at a time. The
-footprint after the first turn fell from 4,130 MB to 192 MB. The output is the
+footprint after the first turn fell from 4,130 MB to 309 MB. The output is the
 same, and growing takes under 2% of the writing time.
 
 The obvious way is to allocate a larger buffer, copy, and free the old one, one layer at a
@@ -91,14 +104,34 @@ after it is freed. The version that stayed reserves *addresses* for the longest
 conversation, which takes no memory, and makes a longer buffer over the same
 pages each time. `grow_cache` in `src/metal.rs` does this.
 
-What it does not fix is the end of a long session, which still needs 4.1 GB in all.
+What it does not fix is the end of a long session, which still needs 4.1 GB.
 
 **Lesson:** measure the peak on the real machine. The sum on paper left out the system.
 
+## The meter was wrong too
+
+The first figure we wrote down for that change was 192 MB, not 309. macOS leaves memory
+that only the GPU has used out of a program's footprint, and the newest part of the cache was
+exactly that. `ember bench` once showed 162 MB where 633 MB was right. Now the CPU
+writes to every new page first (`touch` in `src/metal.rs`), so macOS counts it.
+
+llama.cpp has the same blind spot, so comparing footprints was unfair as well.
+`scripts/memory_probe.c` asks the system which pages are really in memory, for any engine.
+
+**Lesson:** when a number looks too good, check the instrument.
+
+## The cache in 8 bits
+
+This helps at the end of a session too: the peak fell from 4,140 MB to 2,231 MB. The price
+is 0.1% to 0.7% more perplexity and replies that are about 6% slower. We had expected them to
+get faster, since there is less to read. So it is an option, `--cache-bits 8`, and
+not the default. How it works is in `flight/deep/4-numbers.md`.
+
 ## What comes next
 
-Growing the cache was first on the list and is done. Then, in order: an 8-bit cache, faster
-prompt attention, and reading the shortened conversation while the user is thinking.
+Three things on the list from the long session are done: the growing cache, the 8-bit cache
+and faster prompt attention. The fourth is open: reading the shortened conversation while the user
+is thinking. The next step is larger models, such as Qwen3-4B, within 8 GB.
 
 **Think about it.** Would you choose the same order? What would you measure to
 argue for another? If only one part of Ember became a library for others to use, which

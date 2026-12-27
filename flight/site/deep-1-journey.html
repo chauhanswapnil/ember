@@ -69,7 +69,7 @@ row per token. This is done on the CPU even with Metal, since it only copies fiv
 <p><code>rotation</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a> prepares a cosine and a sine for each position and each of
 64 frequencies: <strong>5 x 128</strong>.</p>
 <h2>3. Attention, in each of 28 layers</h2>
-<p><code>Layer::attend</code>, line by line:</p>
+<p>The first half of <code>Layer::run</code>, line by line:</p>
 <div class="wide"><table>
 <thead>
 <tr>
@@ -85,14 +85,14 @@ row per token. This is done on the CPU even with Metal, since it only copies fiv
 <td>keeps numbers in a steady range, so that 28 layers can be stacked</td>
 </tr>
 <tr>
-<td><code>linear(query, h)</code></td>
-<td>5 x 2048</td>
-<td>16 heads of 128: what each token looks for</td>
-</tr>
-<tr>
 <td><code>linear(key, h)</code></td>
 <td>5 x 1024</td>
 <td>8 heads of 128: what each token offers to be found by</td>
+</tr>
+<tr>
+<td><code>prepare_heads</code> on the keys</td>
+<td>same</td>
+<td>normalises each head, then rotates it by its position</td>
 </tr>
 <tr>
 <td><code>linear(value, h)</code></td>
@@ -100,14 +100,19 @@ row per token. This is done on the CPU even with Metal, since it only copies fiv
 <td>8 heads of 128: what it hands over when found</td>
 </tr>
 <tr>
-<td><code>prepare_heads</code> on queries and keys</td>
-<td>same</td>
-<td>normalises each head, then rotates it by its position</td>
+<td><code>store</code></td>
+<td></td>
+<td>puts keys and values in the cache</td>
+</tr>
+<tr>
+<td><code>linear(query, h)</code>, then <code>prepare_heads</code></td>
+<td>5 x 2048</td>
+<td>16 heads of 128: what each token looks for</td>
 </tr>
 <tr>
 <td><code>attention</code></td>
 <td>5 x 2048</td>
-<td>stores keys and values in the cache, scores, softmax, weighted sum</td>
+<td>scores against the cache, softmax, weighted sum</td>
 </tr>
 <tr>
 <td><code>linear(attention_output)</code></td>
@@ -134,7 +139,11 @@ out  = linear(down, silu(gate) * up)     back to 5 x 1024
 three matrices hold 60% of a layer's weights, and much of what a model knows is
 thought to sit here. That includes facts such as which city is a capital.</p>
 <h2>5. Vector to scores</h2>
-<p>Only the last row is needed: <code>last_row</code> keeps <strong>1 x 1024</strong>. <code>Model::logits</code> normalises
+<p>Only the last token's scores are needed, so the last layer is special. It stores all five
+keys and values, because later tokens will need them. Then <code>last_row</code> keeps <strong>1 x 1024</strong>, and
+only that row goes on through attention and feed-forward. The work for the other four
+would never be read. On a long prompt, skipping it saves 3%.</p>
+<p><code>Model::logits</code> normalises
 it and multiplies by the output matrix, giving <strong>1 x 151,936</strong> scores. In this model
 the output matrix <em>is</em> the embedding matrix (&quot;tied&quot; embeddings), so a score says how
 much <code>x</code> looks like each token's own vector.</p>
@@ -198,9 +207,10 @@ cache. That is the whole difference between reading a prompt and writing a reply
 <p>Check it against the file: 596 M weights at 5 bits each is 372.5 MB, and
 <code>ls -l models/Qwen3-0.6B-4bit</code> shows 372.7 MB. The rest is normalisation weights and
 the header.</p>
-<p><strong>Try it.</strong> After each step in <code>attend</code>, add a line such as
+<p><strong>Try it.</strong> After each step in the first half of <code>run</code>, add a line such as
 <code>eprintln!(&quot;queries {}&quot;, backend.read(&amp;queries)?.len());</code>. Run a
-five-token prompt on the CPU with <code>--max-tokens 1</code>, and check every shape above. Then
+five-token prompt on the CPU with <code>--max-tokens 1</code>, and check every shape above. In the last layer the queries
+have one row and not five. Then
 do the weight count for Qwen3-4B from its <code>config.json</code>. Its file has groups of 64
 weights and not 32, so it takes 4.5 bits per weight. You should get about 4,022 M
 weights and 2,263 MB.</p>

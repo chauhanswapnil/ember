@@ -302,17 +302,21 @@ const VISUALS = {
 
   fit(box) {
     const models = { "0.6B": [.596, 114688], "4B": [4.02, 147456], "9B": [9, 147456], "30B": [30, 200000] };
-    let model = "9B", room = 16;
+    let model = "9B", room = 16, cacheBits = 16;
     const choices = el(box, "div", "controls");
     const names = Object.keys(models).map(n => button(choices, n, () => { model = n; draw(); }));
     const macs = [8, 16, 32].map(n => button(choices, `${n} GB Mac`, () => { room = n; draw(); }));
+    const caches = [16, 8].map(n => button(choices, `${n}-bit cache`, () => { cacheBits = n; draw(); }));
     const bits = slider(box, "Bits per weight", [2, 16, 1, 16], () => draw(), v => `${v} bits`);
     const context = slider(box, "Context", [1024, 65536, 1024, 8192], () => draw(), v => v.toLocaleString("en"));
     const bar = el(box, "div", "total"), note = el(box, "p");
     function draw() {
       names.forEach(b => b.setAttribute("aria-pressed", b.textContent === model));
       macs.forEach(b => b.setAttribute("aria-pressed", b.textContent === `${room} GB Mac`));
-      const parts = [models[model][0] * bits() / 8, models[model][1] * context() / 1e9, 4], total = parts.reduce((a, b) => a + b);
+      caches.forEach(b => b.setAttribute("aria-pressed", b.textContent === `${cacheBits}-bit cache`));
+      // 128 numbers take 256 bytes in 16 bits, and 132 in 8 bits with their step size.
+      const perToken = models[model][1] * (cacheBits === 8 ? 132 / 256 : 1);
+      const parts = [models[model][0] * bits() / 8, perToken * context() / 1e9, 4], total = parts.reduce((a, b) => a + b);
       bar.replaceChildren();
       ["var(--accent)", "var(--number)", "var(--soft)"].forEach((colour, i) => {
         const part = el(bar, "i");

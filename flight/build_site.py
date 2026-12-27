@@ -29,7 +29,7 @@ SOURCES = {
     "4-bit weights": ["src/quantise.rs", "src/perplexity.rs"],
     "Files and checks": [
         "src/safetensors.rs", "src/verify.rs", "src/bench.rs", "src/session.rs",
-        "src/memory.rs", "tests/tiny.rs",
+        "src/memory.rs", "tests/tiny.rs", "tests/footprint.rs",
     ],
     "Examples": [
         "examples/chat.rs", "examples/sampling/mod.rs", "examples/peek.rs", "examples/lens.rs",

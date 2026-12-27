@@ -9,6 +9,7 @@ use ember::backend::Precision;
 use ember::error::{Error, Result};
 use ember::model::{Input, Logits, Model};
 use ember::ops::{linear, rms_norm};
+use ember::safetensors::SafeTensors;
 use ember::tokenizer::Tokenizer;
 use serde_json::{Value, json};
 
@@ -82,14 +83,10 @@ fn inspect() -> Result<()> {
         chance = tokens.get(i + 1).map(|next| probabilities[*next as usize]);
     }
 
-    let vectors = model.vectors();
-    let vector = |name: &str| {
-        vectors
-            .iter()
-            .find(|(n, _)| n == name)
-            .expect("in every model")
-            .1
-    };
+    // These two kinds of normalisation weights are used as they are in the file.
+    let checkpoint = SafeTensors::open(&directory.join("model.safetensors"))?;
+    let vector = |name: &str| checkpoint.vector(name, model.config().hidden_size);
+    let last_norm = vector("model.norm.weight")?;
     let output = model.matrices()[0].1;
     let mut layers = Vec::new();
     for (input, mut x) in seen {
@@ -98,11 +95,11 @@ fn inspect() -> Result<()> {
         };
         let norm = vector(&format!(
             "model.layers.{layer}.post_attention_layernorm.weight"
-        ));
+        ))?;
         for (x, w) in x.iter_mut().zip(norm) {
             *x /= w;
         }
-        rms_norm(&mut x, vector("model.norm.weight"), model.config().norm_eps);
+        rms_norm(&mut x, &last_norm, model.config().norm_eps);
         let mut logits = vec![0.0; output.rows()];
         linear(output, &x, &mut logits);
         layers.push(guesses(&softmax(&logits)));

@@ -33,7 +33,7 @@ Ember is closest to the first, with a much smaller scope.
 - **Fewer key-value heads:** multi-query (1) and grouped-query attention (Qwen3: 8 for
   16 query heads). Decided when the model is trained.
 - **Latent attention** (DeepSeek): stores a compressed form of keys and values.
-- **Fewer bits:** 8 or 4 bits per value.
+- **Fewer bits:** 8 or 4 bits per value. Ember has 8, with `--cache-bits 8`.
 - **Sliding windows:** some layers only see the last few thousand tokens.
 - **Linear attention and state-space models:** a state of fixed size replaces the
   cache, in some or most layers. Exact recall of old text is what suffers.

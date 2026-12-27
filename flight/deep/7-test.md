@@ -92,7 +92,7 @@ No. An earlier token's keys and values in later layers would then change with ea
 
 </summary>
 
-10,000 x 112 KiB, about 1.15 GB. That is three times its 4-bit weights.
+10,000 x 112 KiB, about 1.15 GB. That is three times its 4-bit weights. With `--cache-bits 8` it is 0.59 GB.
 
 </details>
 
@@ -285,6 +285,6 @@ When it clearly earns its place: see the table in `docs/decisions.md`. A thread 
 
 </summary>
 
-No single right answer. A strong one: store the cache in 8 bits. In a long session nearly all the memory is cache, and this would roughly halve it. It can change the output, so you would have to measure that. Growing the cache as it fills was the easier first step and is done: it helps short chats and the start of long ones, but not the end.
+No single right answer. A strong one: run a more useful model, such as Qwen3-4B, through a long session and fix what breaks the budget. By calculation it needs 2.3 GB of weights and, with the 8-bit cache, 2.6 GB of cache. That leaves about 3 GB for the system and everything else. Growing the cache and storing it in 8 bits made this possible at all, and both are done.
 
 </details>

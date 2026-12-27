@@ -71,7 +71,7 @@
 <p>Ember starts with room for 256 tokens. When that is full, it makes the room 256 tokens larger, and so on. Write a chat and compare:</p>
 <div class="visual" data-visual="grow"></div>
 <p>Why not one token at a time? Making the room larger means moving what is already in it, so it should not happen too often. With steps of 256, at most 255 places stay empty, which is 0.03 GB.</p>
-<p>In a long recorded session on this Mac, this cut the memory after the first message from 4.1 GB to 0.2 GB. At the end, both ways need the same 4.1 GB: growing helps short chats, but a full cache is as large as ever.</p>
+<p>In a long recorded session on this Mac, this cut the memory after the first message from 4.1 GB to 0.3 GB. At the end, both ways need the same 4.1 GB: growing helps short chats, but a full cache is as large as ever. Lesson 8 shows how to make a full one smaller.</p>
 <h2>Two phases with different speeds</h2>
 <ul><li><b>Reading the prompt</b> (also <b>prefill</b>): all tokens are known, so many are worked on together. Fast: thousands per second.</li>
 <li><b>Writing the reply</b> (also <b>decode</b>): one token at a time, since each depends on the one before. Slower.</li></ul>

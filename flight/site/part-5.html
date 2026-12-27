@@ -74,6 +74,7 @@ would the whole thing be? (That limit is <em>Amdahl's law</em>.)</p>
 part 3. Write down a prediction first.</p>
 <ul>
 <li><code>ATTENTION_SIMDGROUPS</code> in <a href="src-metal-rs.html"><code>src/metal.rs</code></a>: 8, 16, 32.</li>
+<li><code>BATCH_SIMDGROUPS</code> in the same file: 4, 16. <a href="docs-metal-md.html"><code>docs/metal.md</code></a> has our results for this one.</li>
 <li><code>BATCH</code> in the Metal <code>impl Backend</code>: 64, 128, 1024.</li>
 <li><code>KERNELS_PER_COMMAND_BUFFER</code>: 1, 16, 512.</li>
 </ul>

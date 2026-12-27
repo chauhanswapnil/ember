@@ -9,6 +9,7 @@ use ember::backend::Precision;
 use ember::error::{Error, Result};
 use ember::model::{Input, Logits, Model};
 use ember::ops::{linear, rms_norm};
+use ember::safetensors::SafeTensors;
 use ember::tokenizer::Tokenizer;
 
 const GUESSES: usize = 5;
@@ -35,15 +36,10 @@ fn main() -> Result<()> {
         }
     })?;
 
-    let vectors = model.vectors();
-    let vector = |name: &str| {
-        vectors
-            .iter()
-            .find(|(n, _)| n == name)
-            .expect("in every model")
-            .1
-    };
-    let last_norm = vector("model.norm.weight");
+    // These two kinds of normalisation weights are used as they are in the file.
+    let checkpoint = SafeTensors::open(&directory.join("model.safetensors"))?;
+    let vector = |name: &str| checkpoint.vector(name, model.config().hidden_size);
+    let last_norm = vector("model.norm.weight")?;
     let matrices = model.matrices();
     let output = matrices[0].1;
 
@@ -54,11 +50,11 @@ fn main() -> Result<()> {
                 // that, then normalise for the output matrix instead.
                 let norm = vector(&format!(
                     "model.layers.{layer}.post_attention_layernorm.weight"
-                ));
+                ))?;
                 for (x, w) in x.iter_mut().zip(norm) {
                     *x /= w;
                 }
-                rms_norm(&mut x, last_norm, model.config().norm_eps);
+                rms_norm(&mut x, &last_norm, model.config().norm_eps);
                 format!("layer {layer}")
             }
             _ => "output".to_owned(),

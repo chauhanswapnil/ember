@@ -128,9 +128,14 @@ have limits of their own:</p>
 <td>0.05</td>
 <td>0.1</td>
 </tr>
+<tr>
+<td>8-bit</td>
+<td>3.6</td>
+<td>3.6</td>
+</tr>
 </tbody>
 </table></div>
-<p>The first is unchanged. The other three were set after the first run on a GPU
+<p>The first is unchanged. The next three were set after the first run on a GPU
 failed the limit of 0.0005, once we knew why:</p>
 <ul>
 <li><strong>Cache on and off.</strong> This check covers every logit at every generated position,
@@ -144,7 +149,24 @@ cached values by a millionth moves its own logits by up to 0.019, and by 0.036
 with the cache on against off. Metal's differences were 0.018 and 0.045. The
 limits are about three times the CPU's figures.</li>
 </ul>
-<p>The 32-bit check is the one that shows the kernels are right.</p>
+<p>With the 32-bit cache, one check passes with little to spare: the long prompt in 4 bits
+differs by up to 0.00049. Nearly all of its large differences are at one position, 347,
+which was the worst with the previous attention kernel too (0.00035). Over the 11 short
+prompts and 10 other long texts, the root mean square of the differences is 4% to 10%
+lower than it was. So the position magnifies rounding, and a harmless change to a kernel
+could push this check over its limit.</p>
+<p>The limits for 8 bits were set before the first run on a GPU, in the same way. A step
+is up to 16 times as large, and changing cached values by a millionth moves the CPU's
+own logits by up to 1.2, with the cache on or off. The greedy output then
+often takes another turn, always where the top two logits were within 0.083. So a
+near-tie is allowed a gap of 0.25 here, a limit added after the first GPU run, in which
+the largest gap was 0.12. Metal's logits differed from the CPU's by up to 1.2, or 0.49
+with the cache on against off.</p>
+<p>Limits that wide catch only gross errors. The 32-bit check shows that the shared kernels
+are right. For the cache formats, <code>cargo test</code> gives both backends the same queries,
+keys and values, so that nothing has been magnified yet: attention agrees within
+0.00002 with every format. What 8 bits do to quality is measured with
+<a href="docs-quantisation-md.html">perplexity</a>.</p>
 <h2>Tokeniser</h2>
 <p>Beyond the prompts, Ember agrees with the <code>tokenizers</code> library, using Qwen3's own
 vocabulary, on every assigned Unicode character and on 150,000 random mixtures of

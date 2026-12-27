@@ -13,7 +13,8 @@ A float is a sign, an exponent (how large) and a mantissa (how precise).
 bf16 is the top half of an f32: `Bf16::to_f32` in `src/tensor.rs` is a shift by 16.
 It has the range of f32 and little precision, which suits training. f16 is more
 precise but overflows easily. Ember keeps weights as they come (bf16), and
-the cache in f16, where the values are known to be moderate.
+the cache in f16, where the values are known to be moderate. The cache can also use 8-bit
+whole numbers: see below.
 
 ## Why additions go in a fixed order
 
@@ -55,6 +56,31 @@ run once, the mean square of each input is recorded, and errors are weighted by 
 
 This mattered more than any other choice. On two windows of WikiText, perplexity went
 from 21.82 without it to 19.57 with it, at the same size. Full precision has 18.92.
+
+## The cache in 8 bits, and one loud number
+
+`--cache-bits 8` stores the 128 numbers of a key or value as whole numbers from -127 to
+127, and one scale for all: `write` for `i8` in `src/ops.rs`. That is 132 bytes and not 256.
+
+The scale is the largest number divided by 127. So one large number makes the steps
+coarse for all the others:
+
+```
+row 1     0.9   0.5  -0.7   0.2      scale 0.9 / 127 = 0.007    codes 127  71  -99  28
+row 2    40     0.5  -0.7   0.2      scale  40 / 127 = 0.31     codes 127   2   -2   1
+```
+
+In row 2 the small numbers come back as 0.63, -0.63 and 0.31. This really happens: in some
+layers Qwen3 gives one dimension of its keys 40 times the usual weight.
+
+The way out costs nothing. A score is a sum of `query * key`, so you may divide a dimension
+of the keys by 32 and multiply the same one of the queries by 32. The scores stay the same, and
+queries are never stored. `balance` in `src/model.rs` does this when the model loads, with powers
+of two, because those change only a float's exponent and so lose nothing. In a small test
+it cut the damage from the keys from about +4% perplexity to well under 1%.
+
+What is left is 0.1% to 0.7% more perplexity. Going from full precision to 4-bit
+weights costs about 6%.
 
 ## What perplexity says
 

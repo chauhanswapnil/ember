@@ -66,8 +66,10 @@ Where is Ember behind, on prompts or on replies? What does <code>profile</code> 
 <li><strong>Your own viewer.</strong> Print which earlier tokens a head attends to. Start from
 <code>scores</code> in <code>attention</code> in <a href="src-ops-rs.html"><code>src/ops.rs</code></a>. Some heads look at the previous token,
 some at the first one, and some find earlier copies of the current word.</li>
-<li><strong>Another cache.</strong> With <code>--cache-bits 32</code> against 16, how much do perplexity and
-memory change? What would an 8-bit cache need?</li>
+<li><strong>An even smaller cache.</strong> Measure <code>--cache-bits</code> 32, 16 and 8 with <code>perplexity</code>, and 16 and 8
+with <code>session</code>. Eight bits cost a little quality, nearly all of it from the keys. Keys in
+10 bits would avoid that, but they don't fit whole bytes. How would you store them?
+<a href="docs-quantisation-md.html"><code>docs/quantisation.md</code></a> has our measurements.</li>
 </ul>
 <p>Note down what you find, with the numbers and the commands. It is worth bringing
 back.</p>
