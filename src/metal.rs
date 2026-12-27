@@ -47,10 +47,6 @@ const ATTENTION_SIMDGROUPS: usize = 56;
 /// SIMD-groups in a threadgroup of `attend_batch`. Each pair computes 8 tokens.
 const BATCH_SIMDGROUPS: usize = 8;
 
-/// These two are also in `kernels.metal`.
-const LINEAR_SIMDGROUPS: usize = 4;
-const LINEAR_COLS: usize = 32;
-
 /// Metal allows 1,024 threads in a threadgroup.
 const MAX_SIMDGROUPS: usize = 32;
 
@@ -780,14 +776,10 @@ impl Backend for Metal {
                 (weights.kernels.one, &[][..], Grid::Groups(groups, 2))
             }
             tokens => {
-                let groups = [
-                    weights.rows.div_ceil(64),
-                    tokens.div_ceil(LINEAR_SIMDGROUPS * 8),
-                    1,
-                ];
-                let expanded = 64 * LINEAR_COLS * size_of::<f32>();
-                let inputs = LINEAR_SIMDGROUPS * 8 * LINEAR_COLS * size_of::<f32>();
-                let grid = Grid::Groups(groups, LINEAR_SIMDGROUPS);
+                let groups = [weights.rows.div_ceil(64), tokens.div_ceil(32), 1];
+                let expanded = 64 * 32 * size_of::<f32>();
+                let inputs = 32 * 32 * size_of::<f32>();
+                let grid = Grid::Groups(groups, 4);
                 (weights.kernels.batch, &[expanded, inputs][..], grid)
             }
         };
