@@ -16,8 +16,12 @@ use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::error::{Error, Result, bail};
 
-/// The split pattern [`piece_len`] implements by hand. A tokeniser with any
+/// The split patterns that [`piece_len`] implements by hand. A tokeniser with any
 /// other pattern is refused.
+///
+/// Qwen3.5's differs from Qwen3's in that a mark, such as a combining accent or an
+/// Indic vowel sign, counts as a letter.
+const PATTERN_WITH_MARKS: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 const PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 pub struct Tokenizer {
@@ -30,6 +34,8 @@ pub struct Tokenizer {
     merges: HashMap<(u32, u32), (u32, u32)>,
     /// Tokens matched in the text as written, such as `<|im_start|>`.
     special: Vec<(String, u32)>,
+    /// Whether the split pattern is [`PATTERN_WITH_MARKS`].
+    marks_are_letters: bool,
 }
 
 impl Tokenizer {
@@ -120,6 +126,9 @@ impl Tokenizer {
             byte_tokens,
             merges,
             special,
+            marks_are_letters: json
+                .pointer("/pre_tokenizer/pretokenizers/0/pattern/Regex")
+                .is_some_and(|pattern| pattern == PATTERN_WITH_MARKS),
         })
     }
 
@@ -155,6 +164,12 @@ impl Tokenizer {
         Some(&self.bytes[*start as usize..*end as usize])
     }
 
+    /// The id of a special token, such as `<|im_end|>`.
+    pub fn special_token(&self, text: &str) -> Option<u32> {
+        let found = self.special.iter().find(|(content, _)| content == text);
+        found.map(|(_, id)| *id)
+    }
+
     /// Encodes text that has no special tokens in it.
     fn encode_plain(&self, text: &str, out: &mut Vec<u32>) {
         let normalised: String;
@@ -164,7 +179,7 @@ impl Tokenizer {
             text = &normalised;
         }
         while !text.is_empty() {
-            let (piece, rest) = text.split_at(piece_len(text));
+            let (piece, rest) = text.split_at(piece_len(text, self.marks_are_letters));
             self.merge(piece.as_bytes(), out);
             text = rest;
         }
@@ -241,7 +256,7 @@ fn check_supported(json: &Value) -> Result<()> {
     expect("/pre_tokenizer/type", &["Sequence".into()])?;
     expect(
         "/pre_tokenizer/pretokenizers/0/pattern/Regex",
-        &[PATTERN.into()],
+        &[PATTERN.into(), PATTERN_WITH_MARKS.into()],
     )?;
     expect(
         "/pre_tokenizer/pretokenizers/0/behavior",
@@ -300,7 +315,7 @@ enum Class {
     Other,
 }
 
-fn class(c: char) -> Class {
+fn class(c: char, marks_are_letters: bool) -> Class {
     if c.is_ascii() {
         return match c {
             'a'..='z' | 'A'..='Z' => Class::Letter,
@@ -311,15 +326,17 @@ fn class(c: char) -> Class {
     }
     match c.general_category_group() {
         GeneralCategoryGroup::Letter => Class::Letter,
+        GeneralCategoryGroup::Mark if marks_are_letters => Class::Letter,
         GeneralCategoryGroup::Number => Class::Number,
         _ if c.is_whitespace() => Class::Space,
         _ => Class::Other,
     }
 }
 
-/// Length of the first match of [`PATTERN`] in non-empty text. Every character
+/// Length of the first match of the split pattern in non-empty text. Every character
 /// is matched by some alternative, so pieces cover the whole text.
-fn piece_len(text: &str) -> usize {
+fn piece_len(text: &str, marks_are_letters: bool) -> usize {
+    let class = |c| class(c, marks_are_letters);
     let is_newline = |c: char| c == '\r' || c == '\n';
     // Length of the longest prefix of `text[from..]` whose characters all pass.
     let run = |from: usize, pass: &dyn Fn(char) -> bool| {
@@ -391,10 +408,10 @@ fn contraction_len(text: &str) -> Option<usize> {
 mod tests {
     use super::*;
 
-    fn pieces(mut text: &str) -> Vec<&str> {
+    fn pieces(mut text: &str, marks_are_letters: bool) -> Vec<&str> {
         let mut pieces = Vec::new();
         while !text.is_empty() {
-            let (piece, rest) = text.split_at(piece_len(text));
+            let (piece, rest) = text.split_at(piece_len(text, marks_are_letters));
             pieces.push(piece);
             text = rest;
         }
@@ -421,8 +438,17 @@ mod tests {
             ("\n", &["\n"]),
         ];
         for (text, expected) in cases {
-            assert_eq!(pieces(text), expected, "{text:?}");
+            for marks_are_letters in [false, true] {
+                assert_eq!(pieces(text, marks_are_letters), expected, "{text:?}");
+            }
         }
+    }
+
+    #[test]
+    fn marks_split_words_for_qwen3_only() {
+        let text = "कि x\u{301}\u{302}y";
+        assert_eq!(pieces(text, false), ["क", "ि", " x", "\u{301}\u{302}", "y"]);
+        assert_eq!(pieces(text, true), ["कि", " x\u{301}\u{302}y"]);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Checks the whole engine on a tiny random model with Qwen3's structure.
+//! Checks the whole engine on tiny random models with the structure of Qwen3 and,
+//! called hybrid here, of Qwen3.5.
 //! `scripts/make_fixture.py` made the fixtures with Hugging Face libraries.
 
 use std::fs;
@@ -18,24 +19,35 @@ const TOLERANCE: Tolerance = Tolerance {
     near_tie: 2e-5,
 };
 
+/// The same for the hybrid models, whose recurrent layers round more.
+const HYBRID_TOLERANCE: Tolerance = Tolerance {
+    reference: 2e-4,
+    cache: 0.0,
+    near_tie: 2e-4,
+};
+
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/tiny")
         .join(name)
 }
 
-fn check_against_transformers(directory: PathBuf) {
+fn check_against_transformers(directory: PathBuf, tolerance: Tolerance) {
     let tokenizer = Tokenizer::load(&directory.join("tokenizer.json")).unwrap();
     let model = Model::load(&directory).unwrap();
     let vocab_size = model.config().vocab_size;
     let reference = Reference::load(&directory.join("reference"), vocab_size).unwrap();
     let report = |report: &_| println!("{report}");
-    let passed = reference.check(&model, &tokenizer, TOLERANCE, Precision::Full, report);
+    let passed = reference.check(&model, &tokenizer, tolerance, Precision::Full, report);
     assert!(passed.unwrap());
 }
 
 fn model() -> Model {
     Model::load(&fixture("")).unwrap()
+}
+
+fn hybrid_model() -> Model {
+    Model::load(&fixture("../tiny-hybrid")).unwrap()
 }
 
 /// Token ids with no pattern to them. More than one batch long.
@@ -45,12 +57,22 @@ fn tokens() -> Vec<u32> {
 
 #[test]
 fn output_matches_transformers() {
-    check_against_transformers(fixture(""));
+    check_against_transformers(fixture(""), TOLERANCE);
 }
 
 #[test]
 fn four_bit_output_matches_transformers() {
-    check_against_transformers(fixture("../tiny-4bit"));
+    check_against_transformers(fixture("../tiny-4bit"), TOLERANCE);
+}
+
+#[test]
+fn hybrid_output_matches_transformers() {
+    check_against_transformers(fixture("../tiny-hybrid"), HYBRID_TOLERANCE);
+}
+
+#[test]
+fn four_bit_hybrid_output_matches_transformers() {
+    check_against_transformers(fixture("../tiny-hybrid-4bit"), HYBRID_TOLERANCE);
 }
 
 #[test]
@@ -88,6 +110,8 @@ fn cache_on_and_off_agree_exactly() {
         (model(), Precision::Half),
         (four_bit, Precision::Half),
         (model(), Precision::Byte),
+        (hybrid_model(), Precision::Full),
+        (hybrid_model(), Precision::Byte),
     ] {
         let new_cache = || model.new_cache(tokens.len(), precision).unwrap();
         let mut cache = new_cache();
@@ -126,16 +150,18 @@ fn smaller_caches_are_close() {
 
 #[test]
 fn batch_size_does_not_change_the_result() {
-    let (model, tokens) = (model(), tokens());
-    let run = |batch| {
-        let mut cache = model.new_cache(tokens.len(), Precision::Full).unwrap();
-        model
-            .forward_in_batches(&tokens, batch, &mut cache, Logits::All)
-            .unwrap()
-    };
-    let expected = run(tokens.len());
-    for batch in [1, 3, 64, 149] {
-        assert_eq!(run(batch), expected, "batches of {batch}");
+    let tokens = tokens();
+    for model in [model(), hybrid_model()] {
+        let run = |batch| {
+            let mut cache = model.new_cache(tokens.len(), Precision::Full).unwrap();
+            model
+                .forward_in_batches(&tokens, batch, &mut cache, Logits::All)
+                .unwrap()
+        };
+        let expected = run(tokens.len());
+        for batch in [1, 3, 64, 149] {
+            assert_eq!(run(batch), expected, "batches of {batch}");
+        }
     }
 }
 
@@ -143,7 +169,12 @@ fn batch_size_does_not_change_the_result() {
 /// observer still sees them all.
 #[test]
 fn asking_for_the_last_logits_only_does_not_change_them() {
-    let (model, tokens) = (model(), tokens());
+    last_logits_are_the_same(model());
+    last_logits_are_the_same(hybrid_model());
+}
+
+fn last_logits_are_the_same(model: Model) {
+    let tokens = tokens();
     let vocab_size = model.config().vocab_size;
     let new_cache = || model.new_cache(tokens.len(), Precision::Half).unwrap();
     let all = model.forward(&tokens, &mut new_cache(), Logits::All);
@@ -171,19 +202,72 @@ fn a_truncated_cache_can_be_continued() {
     let mut cache = model.new_cache(tokens.len(), Precision::Full).unwrap();
     let expected = model.forward(&tokens, &mut cache, Logits::Last).unwrap();
 
-    cache.truncate(40);
+    assert_eq!(cache.truncate(model.backend(), 40).unwrap(), 40);
     model.forward(&[7; 20], &mut cache, Logits::Last).unwrap();
-    cache.truncate(40);
+    assert_eq!(cache.truncate(model.backend(), 40).unwrap(), 40);
     let actual = model
         .forward(&tokens[40..], &mut cache, Logits::Last)
         .unwrap();
     assert_eq!(actual, expected);
 }
 
+/// Recurrent layers cannot forget single tokens, so they go back to where a prompt
+/// ended, and the rest has to run again.
+#[test]
+fn a_hybrid_cache_goes_back_to_a_checkpoint() {
+    let (model, tokens) = (hybrid_model(), tokens());
+    let new_cache = || model.new_cache(400, Precision::Half).unwrap();
+    let expected = model.forward(&tokens, &mut new_cache(), Logits::Last);
+    let expected = expected.unwrap();
+
+    let mut cache = new_cache();
+    let whole = model.read_prompt(&tokens[..100], &mut cache).unwrap();
+    let again = model.forward(&tokens[..100], &mut new_cache(), Logits::Last);
+    assert_eq!(whole, again.unwrap());
+    model.read_prompt(&[7; 60], &mut cache).unwrap();
+
+    let mut continue_from = |wanted, kept| {
+        assert_eq!(cache.truncate(model.backend(), wanted).unwrap(), kept);
+        assert_eq!(cache.len(), kept);
+        let actual = model.forward(&tokens[kept..], &mut cache, Logits::Last);
+        assert_eq!(actual.unwrap(), expected, "cut back to {wanted}");
+    };
+    continue_from(100, 92);
+    continue_from(92, 92);
+    continue_from(91, 0);
+}
+
+/// More prompts than there are checkpoints. Whichever are kept have to be intact.
+#[test]
+fn hybrid_checkpoints_survive_many_prompts() {
+    let (model, tokens) = (hybrid_model(), long_tokens());
+    let mut cache = model.new_cache(1000, Precision::Full).unwrap();
+    for tokens in tokens.chunks(35) {
+        model.read_prompt(tokens, &mut cache).unwrap();
+    }
+    let mut kept = Vec::new();
+    for wanted in (0..tokens.len() - 10).rev().step_by(50) {
+        let len = cache.truncate(model.backend(), wanted).unwrap();
+        kept.push(len);
+        let next = &tokens[len..len + 10];
+        let actual = model.forward(next, &mut cache, Logits::Last).unwrap();
+        let mut fresh = model.new_cache(1000, Precision::Full).unwrap();
+        let expected = model.forward(&tokens[..len + 10], &mut fresh, Logits::Last);
+        assert_eq!(actual, expected.unwrap(), "from {len}");
+    }
+    kept.dedup();
+    println!("went back to {kept:?}");
+    assert!(kept.len() > 4 && kept.contains(&0));
+}
+
 /// A prompt that does not fit must not leave the replay thinking that it is cached.
 #[test]
 fn a_replay_recovers_from_a_failed_prompt() {
-    let model = model();
+    replay_recovers(model());
+    replay_recovers(hybrid_model());
+}
+
+fn replay_recovers(model: Model) {
     let tokenizer = Tokenizer::load(&fixture("tokenizer.json")).unwrap();
     let new_replay = || Replay::new(&model, &tokenizer, 40, Precision::Full).unwrap();
     let after = |replay: &mut Replay<_>| {
@@ -205,8 +289,13 @@ fn long_tokens() -> Vec<u32> {
 /// everything first, as one long call does, is the reference.
 #[test]
 fn growing_the_cache_does_not_change_the_result() {
-    let (model, tokens) = (model(), long_tokens());
-    for precision in [Precision::Full, Precision::Half, Precision::Byte] {
+    let tokens = long_tokens();
+    for (model, precision) in [
+        (model(), Precision::Full),
+        (model(), Precision::Half),
+        (model(), Precision::Byte),
+        (hybrid_model(), Precision::Half),
+    ] {
         let mut cache = model.new_cache(tokens.len(), precision).unwrap();
         let expected = model.forward(&tokens, &mut cache, Logits::All).unwrap();
         for step in [1, 100, 256, 300] {
@@ -229,7 +318,7 @@ fn the_cache_only_takes_the_room_it_needs() {
     let mut cache = model.new_cache(700, Precision::Half).unwrap();
     assert_eq!((cache.limit(), cache.capacity()), (700, 256));
     let mut run = |count: usize, keep: usize| {
-        cache.truncate(keep);
+        cache.truncate(model.backend(), keep).unwrap();
         let tokens = vec![7; count];
         model.forward(&tokens, &mut cache, Logits::Last).unwrap();
         (cache.len(), cache.capacity())
@@ -430,9 +519,9 @@ mod metal {
         let (model, tokens) = (model(), tokens());
         let mut cache = model.new_cache(tokens.len(), Precision::Half).unwrap();
         let expected = model.forward(&tokens, &mut cache, Logits::Last).unwrap();
-        cache.truncate(40);
+        assert_eq!(cache.truncate(model.backend(), 40).unwrap(), 40);
         model.forward(&[7; 20], &mut cache, Logits::Last).unwrap();
-        cache.truncate(40);
+        assert_eq!(cache.truncate(model.backend(), 40).unwrap(), 40);
         let actual = model
             .forward(&tokens[40..], &mut cache, Logits::Last)
             .unwrap();

@@ -47,9 +47,13 @@ pub fn quantise(from: &Path, to: &Path, calibration: &[u32]) -> Result<()> {
         tensors.extend(quantise_matrix(&name, matrix, importance.of(input)));
     }
     let checkpoint = SafeTensors::open(&from.join("model.safetensors"))?;
-    for (name, len) in model.vectors() {
-        let values = checkpoint.vector(&name, len)?;
-        tensors.push(Tensor::half(name, vec![len], &values));
+    for (name, shape) in model.vectors() {
+        let values = checkpoint.floats(&name, &shape)?;
+        // The logarithm of a rate: rounding it would change the rate by more.
+        tensors.push(match name.ends_with(".A_log") {
+            true => Tensor::full(name, shape, &values),
+            false => Tensor::half(name, shape, &values),
+        });
     }
 
     let write = |result: std::io::Result<()>| result.map_err(|e| Error::in_file(to, e));
@@ -79,7 +83,7 @@ impl Importance {
         let mut sums: Vec<(Input, Vec<f32>)> = Vec::new();
         let mut cache = model.new_cache(WINDOW, Precision::Full)?;
         for window in tokens.chunks(WINDOW) {
-            cache.truncate(0);
+            cache.truncate(model.backend(), 0)?;
             model.forward_observed(window, &mut cache, Logits::All, &mut |input, cols, x| {
                 let index = match sums.iter().position(|(i, _)| *i == input) {
                     Some(index) => index,
@@ -122,6 +126,15 @@ impl Tensor {
             dtype: "F16",
             shape,
             bytes,
+        }
+    }
+
+    fn full(name: String, shape: Vec<usize>, values: &[f32]) -> Self {
+        Tensor {
+            name,
+            dtype: "F32",
+            shape,
+            bytes: values.iter().flat_map(|v| v.to_le_bytes()).collect(),
         }
     }
 }

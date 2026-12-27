@@ -96,13 +96,12 @@ impl<'a, B: Backend> Replay<'a, B> {
         let start = Instant::now();
         let same = self.tokens.iter().zip(&prompt).take_while(|(a, b)| a == b);
         // The last token has to run again if all are there: its logits are needed.
-        let reused = same.count().min(prompt.len().saturating_sub(1));
-        self.cache.truncate(reused);
+        let same = same.count().min(prompt.len().saturating_sub(1));
+        // After a failure the cache can hold less than this counts on.
+        let reused = self.cache.truncate(self.model.backend(), same)?;
         // If the model fails, the next prompt must not count on what is gone.
         self.tokens.truncate(reused);
-        self.logits = self
-            .model
-            .forward(&prompt[reused..], &mut self.cache, Logits::Last)?;
+        self.logits = self.model.read_prompt(&prompt[reused..], &mut self.cache)?;
         self.tokens = prompt;
         Ok(PromptStats {
             tokens: self.tokens.len(),

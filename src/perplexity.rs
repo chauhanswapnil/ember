@@ -23,7 +23,7 @@ pub fn losses<B: Backend>(
     let vocab_size = model.config().vocab_size;
     let mut cache = model.new_cache(window, precision)?;
     for tokens in tokens.chunks_exact(window) {
-        cache.truncate(0);
+        cache.truncate(model.backend(), 0)?;
         let mut losses = Vec::with_capacity(window - 1);
         // One batch at a time, because the logits of a long window would take tens
         // of gigabytes.

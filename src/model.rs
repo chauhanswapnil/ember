@@ -1,12 +1,14 @@
-//! The Qwen3 model: what to compute, in terms of the operations of a [`Backend`].
+//! The Qwen3 and Qwen3.5 models: what to compute, in terms of the operations of a
+//! [`Backend`].
 
 use std::ops::Range;
 use std::path::Path;
 
 use crate::backend::{Backend, CacheShape, Precision};
-use crate::cache::{KvCache, capacity_for};
+use crate::cache::{KvCache, LayerCache, capacity_for};
 use crate::config::Config;
 use crate::cpu::Cpu;
+use crate::delta_net::{self, DeltaNet};
 use crate::error::{Result, bail};
 use crate::ops;
 use crate::safetensors::SafeTensors;
@@ -15,9 +17,15 @@ use crate::tensor::Matrix;
 /// Which positions to return logits for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Logits {
+    None,
     Last,
     All,
 }
+
+/// [`Model::read_prompt`] saves the state of recurrent layers this many tokens before
+/// the end. A chat template that rewrites the reply also tends to change the last few
+/// tokens before it, such as an opening `<think>`.
+const PROMPT_END: usize = 8;
 
 /// Which rows of a batch something is needed for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +52,7 @@ type Observer<'a> = dyn FnMut(Input, usize, &[f32]) + 'a;
 pub struct Model<B: Backend = Cpu> {
     backend: B,
     config: Config,
+    names: Names,
     /// Rows are looked up on the CPU, whatever the backend.
     embeddings: Matrix,
     layers: Vec<Layer<B>>,
@@ -52,18 +61,76 @@ pub struct Model<B: Backend = Cpu> {
     output: B::Matrix,
 }
 
+/// Where a checkpoint keeps the weights.
+struct Names {
+    /// What the name of every weight starts with, but not the output matrix's.
+    prefix: &'static str,
+    output: &'static str,
+    /// Whether most normalisation weights are stored as their difference from 1.
+    centred_norms: bool,
+}
+
 struct Layer<B: Backend> {
-    attention_norm: B::Vector,
+    mixer_norm: B::Vector,
+    mixer: Mixer<B>,
+    mlp_norm: B::Vector,
+    gate: B::Matrix,
+    up: B::Matrix,
+    down: B::Matrix,
+}
+
+/// The part of a layer in which tokens see earlier ones.
+enum Mixer<B: Backend> {
+    Attention(Attention<B>),
+    Recurrent(DeltaNet<B>),
+}
+
+struct Attention<B: Backend> {
+    /// Makes the queries. With a gated output, each head's gate follows its query.
     query: B::Matrix,
     key: B::Matrix,
     value: B::Matrix,
     query_norm: B::Vector,
     key_norm: B::Vector,
-    attention_output: B::Matrix,
-    mlp_norm: B::Vector,
-    gate: B::Matrix,
-    up: B::Matrix,
-    down: B::Matrix,
+    output: B::Matrix,
+}
+
+impl Names {
+    fn find(config: &Config, weights: &SafeTensors) -> Result<Self> {
+        // Qwen3, or the language model of Qwen3.5 on its own; Qwen3.5 as published;
+        // and as MLX writes it.
+        let layouts = [
+            ("model.", "lm_head"),
+            ("model.language_model.", "lm_head"),
+            ("language_model.model.", "language_model.lm_head"),
+        ];
+        let found = layouts
+            .into_iter()
+            .find(|(prefix, _)| weights.contains(&format!("{prefix}norm.weight")));
+        let Some((prefix, output)) = found else {
+            bail!("the checkpoint has no language model that Ember knows");
+        };
+        // MLX adds the 1 when it converts a model, and also turns the convolutions.
+        let recurrent = (0..config.layers).find(|i| config.is_recurrent(*i));
+        let centred_norms = recurrent.is_some_and(|i| {
+            let shape = weights.shape(&format!("{prefix}layers.{i}.linear_attn.conv1d.weight"));
+            shape.is_some_and(|shape| shape.get(1) == Some(&1))
+        });
+        Ok(Names {
+            prefix,
+            output,
+            centred_norms,
+        })
+    }
+
+    /// The weights of a normalisation, ready to multiply with.
+    fn norm(&self, weights: &SafeTensors, name: &str, len: usize) -> Result<Vec<f32>> {
+        let mut values = weights.vector(&format!("{}{name}.weight", self.prefix), len)?;
+        if self.centred_norms {
+            values.iter_mut().for_each(|w| *w += 1.0);
+        }
+        Ok(values)
+    }
 }
 
 impl Model {
@@ -74,49 +141,69 @@ impl Model {
 
     /// Every weight matrix with its name in the checkpoint and its input.
     pub fn matrices(&self) -> Vec<(String, &Matrix, Input)> {
+        let prefix = self.names.prefix;
         let output = match self.config.tied_embeddings {
-            true => "model.embed_tokens",
-            false => "lm_head",
+            true => format!("{prefix}embed_tokens"),
+            false => self.names.output.to_owned(),
         };
-        let mut all = vec![(output.to_owned(), &self.output, Input::Output)];
+        let mut all = vec![(output, &self.output, Input::Output)];
         for (i, layer) in self.layers.iter().enumerate() {
-            for (name, matrix, input) in [
-                ("self_attn.q_proj", &layer.query, Input::Attention(i)),
-                ("self_attn.k_proj", &layer.key, Input::Attention(i)),
-                ("self_attn.v_proj", &layer.value, Input::Attention(i)),
-                (
-                    "self_attn.o_proj",
-                    &layer.attention_output,
-                    Input::AttentionOutput(i),
-                ),
-                ("mlp.gate_proj", &layer.gate, Input::FeedForward(i)),
-                ("mlp.up_proj", &layer.up, Input::FeedForward(i)),
-                ("mlp.down_proj", &layer.down, Input::FeedForwardOutput(i)),
-            ] {
-                all.push((format!("model.layers.{i}.{name}"), matrix, input));
+            let mut add = |name, matrix, input| {
+                all.push((format!("{prefix}layers.{i}.{name}"), matrix, input));
+            };
+            match &layer.mixer {
+                Mixer::Attention(attention) => {
+                    add("self_attn.q_proj", &attention.query, Input::Attention(i));
+                    add("self_attn.k_proj", &attention.key, Input::Attention(i));
+                    add("self_attn.v_proj", &attention.value, Input::Attention(i));
+                    let input = Input::AttentionOutput(i);
+                    add("self_attn.o_proj", &attention.output, input);
+                }
+                Mixer::Recurrent(delta_net) => {
+                    let matrices = delta_net.matrices().into_iter();
+                    for (matrix, (name, first)) in matrices.zip(delta_net::MATRICES) {
+                        let input = match first {
+                            true => Input::Attention(i),
+                            false => Input::AttentionOutput(i),
+                        };
+                        add(name, matrix, input);
+                    }
+                }
             }
+            add("mlp.gate_proj", &layer.gate, Input::FeedForward(i));
+            add("mlp.up_proj", &layer.up, Input::FeedForward(i));
+            add("mlp.down_proj", &layer.down, Input::FeedForwardOutput(i));
         }
         if !self.config.tied_embeddings {
             // These multiply nothing. The output's importance is the closest there is.
-            let name = "model.embed_tokens".to_owned();
+            let name = format!("{prefix}embed_tokens");
             all.push((name, &self.embeddings, Input::Output));
         }
         all
     }
 
-    /// The full name in the checkpoint and the length of every normalisation
-    /// weight. The model's own copies are not all as they are in the checkpoint:
-    /// see [`balance`].
-    pub fn vectors(&self) -> Vec<(String, usize)> {
-        let mut all = vec![("model.norm.weight".to_owned(), self.norm.len())];
-        for (i, layer) in self.layers.iter().enumerate() {
-            for (name, vector) in [
-                ("input_layernorm", &layer.attention_norm),
-                ("self_attn.q_norm", &layer.query_norm),
-                ("self_attn.k_norm", &layer.key_norm),
-                ("post_attention_layernorm", &layer.mlp_norm),
-            ] {
-                all.push((format!("model.layers.{i}.{name}.weight"), vector.len()));
+    /// The full name in the checkpoint and the shape of every weight that is not in
+    /// [`Model::matrices`]. The model's own copies are not all as they are in the
+    /// checkpoint: see [`balance`].
+    pub fn vectors(&self) -> Vec<(String, Vec<usize>)> {
+        let config = &self.config;
+        let prefix = self.names.prefix;
+        let mut all = vec![(format!("{prefix}norm.weight"), vec![config.hidden_size])];
+        for i in 0..config.layers {
+            let mut add =
+                |name: &str, shape| all.push((format!("{prefix}layers.{i}.{name}"), shape));
+            add("input_layernorm.weight", vec![config.hidden_size]);
+            add("post_attention_layernorm.weight", vec![config.hidden_size]);
+            match &config.hybrid {
+                Some(hybrid) if hybrid.recurrent[i] => {
+                    for (name, shape) in delta_net::others(hybrid.shape) {
+                        add(name, shape);
+                    }
+                }
+                _ => {
+                    add("self_attn.q_norm.weight", vec![config.head_dim]);
+                    add("self_attn.k_norm.weight", vec![config.head_dim]);
+                }
             }
         }
         all
@@ -134,21 +221,24 @@ impl<B: Backend> Model<B> {
             hidden_size,
             ..
         } = config;
-        let matrix = |name| weights.matrix(name, vocab_size, hidden_size, config.quantised_group);
-        let embeddings = matrix("model.embed_tokens")?;
+        let names = Names::find(&config, &weights)?;
+        let matrix =
+            |name: &str| weights.matrix(name, vocab_size, hidden_size, config.quantised_group);
+        let embeddings = matrix(&format!("{}embed_tokens", names.prefix))?;
         let output = match config.tied_embeddings {
             true => embeddings.clone(),
-            false => matrix("lm_head")?,
+            false => matrix(names.output)?,
         };
         let layers = (0..config.layers)
-            .map(|i| Layer::load(&backend, &weights, &config, i))
+            .map(|i| Layer::load(&backend, &weights, &names, &config, i))
             .collect::<Result<_>>()?;
         Ok(Model {
             embeddings,
             layers,
-            norm: backend.vector(weights.vector("model.norm.weight", hidden_size)?)?,
+            norm: backend.vector(names.norm(&weights, "norm", hidden_size)?)?,
             output: backend.matrix(output)?,
             config,
+            names,
             backend,
         })
     }
@@ -176,13 +266,29 @@ impl<B: Backend> Model<B> {
             head_dim: config.head_dim,
             capacity,
         };
-        let layers = (0..config.layers).map(|_| self.backend.layer_cache(shape, limit, precision));
-        Ok(KvCache {
-            layers: layers.collect::<Result<_>>()?,
-            capacity,
-            limit,
-            len: 0,
-        })
+        let layers = (0..config.layers).map(|i| {
+            Ok(match &config.hybrid {
+                Some(hybrid) if hybrid.recurrent[i] => {
+                    LayerCache::Recurrent(self.backend.delta_state(hybrid.shape)?)
+                }
+                _ => LayerCache::Attention(self.backend.layer_cache(shape, limit, precision)?),
+            })
+        });
+        let layers = layers.collect::<Result<_>>()?;
+        Ok(KvCache::new(layers, capacity, limit))
+    }
+
+    /// Runs a whole prompt and returns the logits of its last token, like
+    /// [`Model::forward`]. Also makes sure that the cache can later be cut back to
+    /// somewhere close to the end of the prompt.
+    pub fn read_prompt(&self, tokens: &[u32], cache: &mut KvCache<B>) -> Result<Vec<f32>> {
+        let first = tokens.len().saturating_sub(PROMPT_END);
+        if first == 0 || !cache.has_recurrent_layers() {
+            return self.forward(tokens, cache, Logits::Last);
+        }
+        self.forward(&tokens[..first], cache, Logits::None)?;
+        cache.save(&self.backend)?;
+        self.forward(&tokens[first..], cache, Logits::Last)
     }
 
     /// Runs `tokens` after whatever is in the cache, adds them to it, and
@@ -245,7 +351,20 @@ impl<B: Backend> Model<B> {
             );
         }
         cache.reserve(&self.backend, tokens.len())?;
+        cache.start(&self.backend)?;
+        let result = self.run_batches(tokens, batch, cache, logits, observer);
+        cache.finish(result.is_ok());
+        result
+    }
 
+    fn run_batches(
+        &self,
+        tokens: &[u32],
+        batch: usize,
+        cache: &mut KvCache<B>,
+        logits: Logits,
+        observer: Option<&mut Observer>,
+    ) -> Result<Vec<f32>> {
         let mut pass = Pass {
             backend: &self.backend,
             config: &self.config,
@@ -257,7 +376,7 @@ impl<B: Backend> Model<B> {
             let wanted = match logits {
                 Logits::All => Rows::All,
                 Logits::Last if i + 1 == batches => Rows::Last,
-                Logits::Last => Rows::None,
+                Logits::Last | Logits::None => Rows::None,
             };
             if let Some(hidden) = self.hidden_states(&mut pass, tokens, cache, wanted)? {
                 out.extend(self.logits(&mut pass, &hidden)?);
@@ -281,8 +400,13 @@ impl<B: Backend> Model<B> {
             self.embeddings.read_row(*token as usize, x);
         }
         let mut x = self.backend.tensor(x, config.hidden_size)?;
-        let rotation = ops::rotation(config.rope_theta, config.head_dim, cache.len, tokens.len());
-        let rotation = self.backend.tensor(rotation, config.head_dim)?;
+        let rotation = ops::rotation(
+            config.rope_theta,
+            config.rotary_dim,
+            cache.len,
+            tokens.len(),
+        );
+        let rotation = self.backend.tensor(rotation, config.rotary_dim)?;
         let positions = cache.len..cache.len + tokens.len();
         let (last, earlier) = self.layers.split_last().expect("a model has layers");
         let (last_cached, earlier_cached) = cache.layers.split_last_mut().expect("as many");
@@ -322,14 +446,14 @@ impl<B: Backend> Model<B> {
 }
 
 /// What every layer needs during a forward pass.
-struct Pass<'a, 'o, B: Backend> {
-    backend: &'a B,
-    config: &'a Config,
+pub(crate) struct Pass<'a, 'o, B: Backend> {
+    pub backend: &'a B,
+    pub config: &'a Config,
     observer: Option<&'a mut Observer<'o>>,
 }
 
 impl<B: Backend> Pass<'_, '_, B> {
-    fn observe(&mut self, input: Input, cols: usize, x: &B::Tensor) -> Result<()> {
+    pub fn observe(&mut self, input: Input, cols: usize, x: &B::Tensor) -> Result<()> {
         if let Some(observer) = &mut self.observer {
             observer(input, cols, &self.backend.read(x)?);
         }
@@ -338,31 +462,51 @@ impl<B: Backend> Pass<'_, '_, B> {
 }
 
 impl<B: Backend> Layer<B> {
-    fn load(backend: &B, weights: &SafeTensors, config: &Config, index: usize) -> Result<Self> {
+    fn load(
+        backend: &B,
+        weights: &SafeTensors,
+        names: &Names,
+        config: &Config,
+        index: usize,
+    ) -> Result<Self> {
         let hidden = config.hidden_size;
-        let query = config.heads * config.head_dim;
-        let key = config.kv_heads * config.head_dim;
         let inner = config.intermediate_size;
-
+        let group = config.quantised_group;
+        let prefix = format!("{}layers.{index}.", names.prefix);
         let matrix = |name: &str, rows, cols| {
-            let name = format!("model.layers.{index}.{name}");
-            backend.matrix(weights.matrix(&name, rows, cols, config.quantised_group)?)
+            backend.matrix(weights.matrix(&format!("{prefix}{name}"), rows, cols, group)?)
         };
-        let values =
-            |name: &str, len| weights.vector(&format!("model.layers.{index}.{name}.weight"), len);
-        let vector = |name: &str, len| backend.vector(values(name, len)?);
-        let mut query_norm = values("self_attn.q_norm", config.head_dim)?;
-        let mut key_norm = values("self_attn.k_norm", config.head_dim)?;
-        balance(&mut query_norm, &mut key_norm);
+        let norm = |name: &str, len| names.norm(weights, &format!("layers.{index}.{name}"), len);
+
+        let mixer = match &config.hybrid {
+            Some(hybrid) if hybrid.recurrent[index] => {
+                let shape = hybrid.shape;
+                Mixer::Recurrent(DeltaNet::load(
+                    backend, weights, &prefix, hidden, shape, group,
+                )?)
+            }
+            _ => {
+                let query = config.heads * config.head_dim;
+                let key = config.kv_heads * config.head_dim;
+                // Room for the gate, which only the hybrid models have.
+                let query_and_gate = query * if config.hybrid.is_some() { 2 } else { 1 };
+                let mut query_norm = norm("self_attn.q_norm", config.head_dim)?;
+                let mut key_norm = norm("self_attn.k_norm", config.head_dim)?;
+                balance(&mut query_norm, &mut key_norm, config.rotary_dim);
+                Mixer::Attention(Attention {
+                    query: matrix("self_attn.q_proj", query_and_gate, hidden)?,
+                    key: matrix("self_attn.k_proj", key, hidden)?,
+                    value: matrix("self_attn.v_proj", key, hidden)?,
+                    query_norm: backend.vector(query_norm)?,
+                    key_norm: backend.vector(key_norm)?,
+                    output: matrix("self_attn.o_proj", hidden, query)?,
+                })
+            }
+        };
         Ok(Layer {
-            attention_norm: vector("input_layernorm", hidden)?,
-            query: matrix("self_attn.q_proj", query, hidden)?,
-            key: matrix("self_attn.k_proj", key, hidden)?,
-            value: matrix("self_attn.v_proj", key, hidden)?,
-            query_norm: backend.vector(query_norm)?,
-            key_norm: backend.vector(key_norm)?,
-            attention_output: matrix("self_attn.o_proj", hidden, query)?,
-            mlp_norm: vector("post_attention_layernorm", hidden)?,
+            mixer_norm: backend.vector(norm("input_layernorm", hidden)?)?,
+            mixer,
+            mlp_norm: backend.vector(norm("post_attention_layernorm", hidden)?)?,
             gate: matrix("mlp.gate_proj", inner, hidden)?,
             up: matrix("mlp.up_proj", inner, hidden)?,
             down: matrix("mlp.down_proj", hidden, inner)?,
@@ -377,40 +521,37 @@ impl<B: Backend> Layer<B> {
         index: usize,
         x: B::Tensor,
         rotation: &B::Tensor,
-        cache: &mut B::LayerCache,
+        cache: &mut LayerCache<B>,
         positions: Range<usize>,
         rows: Rows,
     ) -> Result<Option<B::Tensor>> {
-        let (backend, config, eps) = (pass.backend, pass.config, pass.config.norm_eps);
-        let h = backend.rms_norm(&x, &self.attention_norm, eps)?;
-        pass.observe(Input::Attention(index), config.hidden_size, &h)?;
-
-        let keys = backend.linear(&self.key, &h)?;
-        let keys = backend.prepare_heads(keys, &self.key_norm, eps, rotation)?;
-        let values = backend.linear(&self.value, &h)?;
-        backend.store(&keys, &values, cache, positions.start)?;
-        drop((keys, values));
-
-        let prepare = |h, rotation| {
-            let queries = backend.linear(&self.query, h)?;
-            backend.prepare_heads(queries, &self.query_norm, eps, rotation)
-        };
-        let (x, queries, first_position) = match rows {
-            Rows::None => return Ok(None),
-            Rows::All => (x, prepare(&h, rotation)?, positions.start),
-            Rows::Last => {
-                let position = positions.end - 1;
-                let angles = ops::rotation(config.rope_theta, config.head_dim, position, 1);
-                let angles = backend.tensor(angles, config.head_dim)?;
-                let h = backend.last_row(h, config.hidden_size);
-                let x = backend.last_row(x, config.hidden_size);
-                (x, prepare(&h, &angles)?, position)
+        let (backend, config) = (pass.backend, pass.config);
+        let hidden = config.hidden_size;
+        let h = backend.rms_norm(&x, &self.mixer_norm, config.norm_eps)?;
+        pass.observe(Input::Attention(index), hidden, &h)?;
+        let mixed = match (&self.mixer, cache) {
+            (Mixer::Attention(attention), LayerCache::Attention(cache)) => {
+                attention.run(pass, index, h, rotation, cache, positions, rows)?
             }
+            (Mixer::Recurrent(delta_net), LayerCache::Recurrent(state)) => {
+                let shape = config.hybrid.as_ref().expect("it has such a layer").shape;
+                let mixed = delta_net.run(pass, index, &h, state, shape)?;
+                match rows {
+                    Rows::None => None,
+                    Rows::Last => Some(backend.last_row(mixed, hidden)),
+                    Rows::All => Some(mixed),
+                }
+            }
+            _ => unreachable!("the cache was made for another model"),
         };
-        let attended = backend.attention(&queries, config.heads, cache, first_position)?;
-        let cols = config.heads * config.head_dim;
-        pass.observe(Input::AttentionOutput(index), cols, &attended)?;
-        let x = backend.add(x, &backend.linear(&self.attention_output, &attended)?)?;
+        let Some(mixed) = mixed else {
+            return Ok(None);
+        };
+        let x = match rows {
+            Rows::Last => backend.last_row(x, hidden),
+            _ => x,
+        };
+        let x = backend.add(x, &mixed)?;
         self.feed_forward(pass, index, x).map(Some)
     }
 
@@ -426,6 +567,59 @@ impl<B: Backend> Layer<B> {
     }
 }
 
+impl<B: Backend> Attention<B> {
+    /// Takes a batch of normalised inputs, adds it to the cache, and returns what to add
+    /// to the layer's input for some of the rows.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        pass: &mut Pass<B>,
+        index: usize,
+        h: B::Tensor,
+        rotation: &B::Tensor,
+        cache: &mut B::LayerCache,
+        positions: Range<usize>,
+        rows: Rows,
+    ) -> Result<Option<B::Tensor>> {
+        let (backend, config, eps) = (pass.backend, pass.config, pass.config.norm_eps);
+        let rotary_dim = config.rotary_dim;
+        let keys = backend.linear(&self.key, &h)?;
+        let keys = backend.prepare_heads(keys, &self.key_norm, eps, rotation, rotary_dim)?;
+        let values = backend.linear(&self.value, &h)?;
+        backend.store(&keys, &values, cache, positions.start)?;
+        drop((keys, values));
+
+        let last_rotation;
+        let (h, rotation, first_position) = match rows {
+            Rows::None => return Ok(None),
+            Rows::All => (h, rotation, positions.start),
+            Rows::Last => {
+                let position = positions.end - 1;
+                let angles = ops::rotation(config.rope_theta, rotary_dim, position, 1);
+                last_rotation = backend.tensor(angles, rotary_dim)?;
+                let h = backend.last_row(h, config.hidden_size);
+                (h, &last_rotation, position)
+            }
+        };
+        let mut queries = backend.linear(&self.query, &h)?;
+        let mut gate = None;
+        if config.hybrid.is_some() {
+            let [first, second] = backend.split(&queries, config.head_dim)?;
+            queries = first;
+            gate = Some(second);
+        }
+        let queries =
+            backend.prepare_heads(queries, &self.query_norm, eps, rotation, rotary_dim)?;
+        let mut attended = backend.attention(&queries, config.heads, cache, first_position)?;
+        if let Some(gate) = gate {
+            attended = backend.sigmoid_gate(attended, &gate)?;
+        }
+        let cols = config.heads * config.head_dim;
+        pass.observe(Input::AttentionOutput(index), cols, &attended)?;
+        backend.linear(&self.output, &attended).map(Some)
+    }
+}
+
 /// Moves the size of each dimension of the keys over to the queries, for a cache
 /// that stores a key with one scale.
 ///
@@ -435,14 +629,17 @@ impl<B: Backend> Layer<B> {
 /// the same number leaves their products as they were. The two dimensions that are
 /// rotated together have to share a number, and powers of two make it exact: no
 /// result changes unless the cache rounds.
-fn balance(query_norm: &mut [f32], key_norm: &mut [f32]) {
-    let half = key_norm.len() / 2;
-    for i in 0..half {
-        let pair = [i, i + half];
-        let largest = key_norm[i].abs().max(key_norm[i + half].abs());
+fn balance(query_norm: &mut [f32], key_norm: &mut [f32], rotary_dim: usize) {
+    let half = rotary_dim / 2;
+    let rotated = (0..half).map(|i| vec![i, i + half]);
+    let alone = (rotary_dim..key_norm.len()).map(|i| vec![i]);
+    for group in rotated.chain(alone) {
+        let largest = group
+            .iter()
+            .fold(0.0, |max: f32, i| max.max(key_norm[*i].abs()));
         let factor = largest.log2().round().exp2();
         if factor.is_normal() {
-            for i in pair {
+            for i in group {
                 key_norm[i] /= factor;
                 query_norm[i] *= factor;
             }
@@ -459,7 +656,7 @@ mod tests {
         let queries = [1.5, -0.3, 2.0, 0.7, 1.1, 0.9];
         let keys = [96.5, 0.4, 0.0, -2.3, 0.1, 0.0];
         let (mut q, mut k) = (queries, keys);
-        balance(&mut q, &mut k);
+        balance(&mut q, &mut k, 6);
         for i in 0..6 {
             assert_eq!(q[i] * k[i], queries[i] * keys[i]);
         }
@@ -471,5 +668,12 @@ mod tests {
             assert!((0.7..1.42).contains(&largest), "{largest}");
         }
         assert_eq!((q[2], k[2]), (2.0, 0.0), "nothing to even out");
+
+        // Only the first two are rotated, so each of the others has its own factor.
+        let (mut q, mut k) = (queries, keys);
+        balance(&mut q, &mut k, 2);
+        assert_eq!(q[0] / queries[0], q[1] / queries[1]);
+        assert_eq!((q[3], k[3]), (queries[3] * 2.0, keys[3] / 2.0));
+        assert_eq!((q[4], k[4]), (queries[4] / 8.0, keys[4] * 8.0));
     }
 }

@@ -7,6 +7,7 @@
 
 use rayon::prelude::*;
 
+use crate::backend::DeltaWeights;
 use crate::simd::{LANES, Lanes};
 use crate::tensor::{Bf16, F16, Matrix};
 
@@ -282,18 +283,134 @@ pub fn rotation(theta: f32, head_dim: usize, first_position: usize, positions: u
         .collect()
 }
 
-/// Rotates every head of `x` by its token's row of [`rotation`].
-pub fn rotate(x: &mut [f32], rotation: &[f32], head_dim: usize) {
-    let tokens = rotation.len() / head_dim;
+/// Rotates the first `rotary_dim` values of every head of `x` by its token's row of
+/// [`rotation`].
+pub fn rotate(x: &mut [f32], rotation: &[f32], rotary_dim: usize, head_dim: usize) {
+    let tokens = rotation.len() / rotary_dim;
     let rows = x.chunks_exact_mut(x.len() / tokens);
-    for (row, angles) in rows.zip(rotation.chunks_exact(head_dim)) {
+    for (row, angles) in rows.zip(rotation.chunks_exact(rotary_dim)) {
         for head in row.chunks_exact_mut(head_dim) {
-            let (a, b) = head.split_at_mut(head_dim / 2);
+            let (a, b) = head[..rotary_dim].split_at_mut(rotary_dim / 2);
             for ((a, b), [cos, sin]) in a.iter_mut().zip(b).zip(angles.as_chunks::<2>().0) {
                 (*a, *b) = (*a * cos - *b * sin, *b * cos + *a * sin);
             }
         }
     }
+}
+
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+/// `x = x * sigmoid(gate)`
+pub fn sigmoid_gate(x: &mut [f32], gate: &[f32]) {
+    for (x, gate) in x.iter_mut().zip(gate) {
+        *x *= sigmoid(*gate);
+    }
+}
+
+/// `ln(1 + exp(x))`, without overflow.
+fn softplus(x: f32) -> f32 {
+    x.max(0.0) + (-x.abs()).exp().ln_1p()
+}
+
+/// The first step of [`crate::backend::Backend::delta_rule`]: blends every number of
+/// `x` with the same number of the tokens before it, then applies SiLU. `history`
+/// holds the tokens before the first and is moved on to the last.
+pub fn convolve(x: &[f32], weights: &DeltaWeights, history: &mut [f32]) -> Vec<f32> {
+    let (cols, window) = (weights.shape.mixed(), weights.shape.window);
+    let all = [&*history, x].concat();
+    let mut out = vec![0.0; x.len()];
+    out.par_chunks_exact_mut(cols)
+        .zip(all.par_windows(window * cols).step_by(cols))
+        .for_each(|(out, tokens)| {
+            let kernels = weights.convolution.chunks_exact(window);
+            for (i, (out, kernel)) in out.iter_mut().zip(kernels).enumerate() {
+                let column = tokens[i..].iter().step_by(cols);
+                let sum: f32 = column.zip(kernel).map(|(x, w)| x * w).sum();
+                *out = sum * sigmoid(sum);
+            }
+        });
+    history.copy_from_slice(&all[x.len()..]);
+    out
+}
+
+/// The rest of [`crate::backend::Backend::delta_rule`]. `mixed` comes from
+/// [`convolve`], and `memory` is `[value_head][key_dim][value_dim]`.
+pub fn delta_rule(
+    mut mixed: Vec<f32>,
+    write: &[f32],
+    decay: &[f32],
+    weights: &DeltaWeights,
+    memory: &mut [f32],
+) -> Vec<f32> {
+    const EPS: f32 = 1e-6;
+    let shape = weights.shape;
+    let (key_dim, value_dim) = (shape.key_dim, shape.value_dim);
+    let keys = shape.key_heads * key_dim;
+    // Queries are also divided by the square root of their length.
+    let query_scale = 1.0 / (key_dim as f32).sqrt();
+    mixed.par_chunks_exact_mut(shape.mixed()).for_each(|token| {
+        for (i, head) in token[..2 * keys].chunks_exact_mut(key_dim).enumerate() {
+            let [sum] = dot(head, [head]);
+            let scale = if i < shape.key_heads {
+                query_scale
+            } else {
+                1.0
+            };
+            let scale = scale / (sum + EPS).sqrt();
+            head.iter_mut().for_each(|x| *x *= scale);
+        }
+    });
+
+    // One output row per head and token, so that threads write separate memory.
+    let tokens = mixed.len() / shape.mixed();
+    let mut by_head = vec![0.0; tokens * shape.values()];
+    by_head
+        .par_chunks_exact_mut(tokens * value_dim)
+        .zip(memory.par_chunks_exact_mut(key_dim * value_dim))
+        .enumerate()
+        .for_each(|(head, (out, memory))| {
+            let key_start = head / (shape.value_heads / shape.key_heads) * key_dim;
+            let mut change = vec![0.0; value_dim];
+            for (t, out) in out.chunks_exact_mut(value_dim).enumerate() {
+                let token = &mixed[t * shape.mixed()..][..shape.mixed()];
+                let query = &token[key_start..][..key_dim];
+                let key = &token[keys + key_start..][..key_dim];
+                let value = &token[2 * keys + head * value_dim..][..value_dim];
+                let i = t * shape.value_heads + head;
+                let beta = sigmoid(write[i]);
+                let forget = softplus(decay[i] + weights.decay_bias[head]);
+                let keep = (-weights.decay_rate[head] * forget).exp();
+
+                change.fill(0.0);
+                for (row, k) in memory.chunks_exact_mut(value_dim).zip(key) {
+                    for (m, sum) in row.iter_mut().zip(&mut change) {
+                        *m *= keep;
+                        *sum += *m * k;
+                    }
+                }
+                for (change, v) in change.iter_mut().zip(value) {
+                    *change = (v - *change) * beta;
+                }
+                let rows = memory.chunks_exact_mut(value_dim);
+                for ((row, k), q) in rows.zip(key).zip(query) {
+                    for ((m, change), out) in row.iter_mut().zip(&change).zip(&mut *out) {
+                        *m += k * change;
+                        *out += *m * q;
+                    }
+                }
+            }
+        });
+
+    let mut out = vec![0.0; by_head.len()];
+    for (head, rows) in by_head.chunks_exact(tokens * value_dim).enumerate() {
+        for (t, row) in rows.chunks_exact(value_dim).enumerate() {
+            let start = (t * shape.value_heads + head) * value_dim;
+            out[start..][..value_dim].copy_from_slice(row);
+        }
+    }
+    out
 }
 
 /// Keys and values that attention reads, laid out as `[kv_head][position][row]`
@@ -469,11 +586,11 @@ mod tests {
         let dim = 8;
         let original = noise(5 * dim, 4);
         let mut all = original.clone();
-        rotate(&mut all, &rotation(1e4, dim, 0, 5), dim);
+        rotate(&mut all, &rotation(1e4, dim, 0, 5), dim, dim);
         assert_eq!(all[..dim], original[..dim], "position 0 is not rotated");
 
         let mut later = original[3 * dim..].to_vec();
-        rotate(&mut later, &rotation(1e4, dim, 3, 2), dim);
+        rotate(&mut later, &rotation(1e4, dim, 3, 2), dim, dim);
         assert_eq!(later, all[3 * dim..]);
     }
 

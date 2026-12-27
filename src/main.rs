@@ -103,7 +103,7 @@ fn generate<B: Backend>(backend: B, mut options: Options) -> Result<ExitCode> {
 
     let directory = Path::new(&directory);
     let tokenizer = Tokenizer::load(&directory.join("tokenizer.json"))?;
-    let stop_tokens = config::stop_tokens(&directory.join("generation_config.json"))?;
+    let stop_tokens = config::stop_tokens(directory, &tokenizer)?;
     let model = Model::load_on(backend, directory)?;
 
     let prompt = tokenizer.encode(&prompt);

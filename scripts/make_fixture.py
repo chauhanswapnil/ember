@@ -1,11 +1,12 @@
-"""Makes the tiny random models in tests/fixtures/tiny and tiny-4bit.
+"""Makes the tiny random models in tests/fixtures/.
 
     cargo build --release && python scripts/make_fixture.py
 
-They have the same structure as Qwen3-0.6B but fit in the repository, so
-`cargo test` can compare Ember with Transformers without a download. The sizes
+tiny and tiny-4bit have the same structure as Qwen3-0.6B, and tiny-hybrid and
+tiny-hybrid-4bit as Qwen3.5, but they fit in the repository, so `cargo test` can
+compare Ember with Transformers without a download. The sizes
 are chosen to catch mix-ups: no two dimensions are equal, and none is a multiple
-of the SIMD width. The 4-bit one needs multiples of 32. Ember quantises it, and its
+of the SIMD width. The 4-bit ones need multiples of 32. Ember quantises them, and their
 reference comes from Transformers running the same weights in 32-bit floats.
 """
 
@@ -20,12 +21,12 @@ from pathlib import Path
 import torch
 from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, normalizers
 from tokenizers import pre_tokenizers, trainers
-from transformers import Qwen3Config, Qwen3ForCausalLM
+from transformers import Qwen3_5ForCausalLM, Qwen3_5TextConfig, Qwen3Config, Qwen3ForCausalLM
 from transformers.models.qwen2.tokenization_qwen2 import PRETOKENIZE_REGEX
 
 SCRIPTS = Path(__file__).parent
-OUT = SCRIPTS.parent / "tests/fixtures/tiny"
-OUT_4BIT = SCRIPTS.parent / "tests/fixtures/tiny-4bit"
+FIXTURES = SCRIPTS.parent / "tests/fixtures"
+OUT = FIXTURES / "tiny"
 SPECIAL = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
 # Matched as written like the special tokens, but not hidden from output.
 MARKERS = ["<think>", "</think>", "<tool_call>", "</tool_call>"]
@@ -86,6 +87,45 @@ def make_model(**sizes):
     return model.to(torch.bfloat16)
 
 
+def make_hybrid_model(**sizes):
+    torch.manual_seed(0)
+    config = Qwen3_5TextConfig(
+        vocab_size=VOCAB_SIZE,
+        num_hidden_layers=3,
+        # A recurrent layer comes last, unlike in the real models, to test that case too.
+        layer_types=["linear_attention", "full_attention", "linear_attention"],
+        num_attention_heads=6,
+        num_key_value_heads=2,
+        linear_num_key_heads=3,
+        linear_num_value_heads=6,
+        linear_conv_kernel_dim=4,
+        **sizes,
+        max_position_embeddings=1024,
+        rope_parameters={
+            "rope_type": "default",
+            "rope_theta": 1e6,
+            "partial_rotary_factor": 0.5,
+        },
+        tie_word_embeddings=True,
+        initializer_range=0.2,
+        eos_token_id=VOCAB_SIZE - 1,
+    )
+    model = Qwen3_5ForCausalLM(config)
+    for name, parameter in model.named_parameters():
+        if name.endswith("linear_attn.norm.weight"):
+            torch.nn.init.uniform_(parameter, 0.5, 1.5)
+        elif "norm" in name:
+            # Stored as the difference from 1.
+            torch.nn.init.uniform_(parameter, -0.5, 0.5)
+        elif name.endswith("dt_bias"):
+            torch.nn.init.uniform_(parameter, -4, 0)
+        elif name.endswith("A_log"):
+            torch.nn.init.uniform_(parameter, -3, 2)
+        elif "conv1d" in name:
+            torch.nn.init.uniform_(parameter, -1, 1)
+    return model.to(torch.bfloat16)
+
+
 def random_texts(count):
     """Strings that mix the kinds of character the split pattern tells apart."""
     rng = random.Random(0)
@@ -105,6 +145,11 @@ def main():
     tokenizer.save(str(OUT / "tokenizer.json"), pretty=False)
     make_model(hidden_size=44, intermediate_size=106, head_dim=10).save_pretrained(OUT)
 
+    hybrid = FIXTURES / "tiny-hybrid"
+    sizes = {"head_dim": 12, "linear_key_head_dim": 10, "linear_value_head_dim": 14}
+    make_hybrid_model(hidden_size=44, intermediate_size=106, **sizes).save_pretrained(hybrid)
+    shutil.copy(OUT / "tokenizer.json", hybrid)
+
     texts = random_texts(600)
     encodings = [[text, tokenizer.encode(text, add_special_tokens=False).ids] for text in texts]
     lines = ",\n".join(json.dumps(encoding, ensure_ascii=False) for encoding in encodings)
@@ -115,16 +160,24 @@ def main():
         (scratch / "prompts.json").write_text(json.dumps(PROMPTS))
         (scratch / "calibration.txt").write_text("\n".join(prompts.values()))
         record_reference(OUT, OUT, scratch)
+        record_reference(hybrid, hybrid, scratch)
 
-        full = scratch / "full"
-        make_model(hidden_size=64, intermediate_size=160, head_dim=16).save_pretrained(full)
-        shutil.copy(OUT / "tokenizer.json", full)
-        shutil.rmtree(OUT_4BIT, ignore_errors=True)
-        run(SCRIPTS.parent / "target/release/ember", "quantise", "--model", full,
-            "--calibration", scratch / "calibration.txt", "--out", OUT_4BIT)
-        dequantised = scratch / "dequantised"
-        run(sys.executable, SCRIPTS / "dequantise.py", "--model", OUT_4BIT, "--out", dequantised)
-        record_reference(dequantised, OUT_4BIT, scratch)
+        full = make_model(hidden_size=64, intermediate_size=160, head_dim=16)
+        make_4bit(full, FIXTURES / "tiny-4bit", scratch)
+        sizes = {"head_dim": 16, "linear_key_head_dim": 32, "linear_value_head_dim": 16}
+        full = make_hybrid_model(hidden_size=64, intermediate_size=160, **sizes)
+        make_4bit(full, FIXTURES / "tiny-hybrid-4bit", scratch)
+
+
+def make_4bit(model, out, scratch):
+    full, dequantised = scratch / out.name, scratch / f"{out.name}-dequantised"
+    model.save_pretrained(full)
+    shutil.copy(OUT / "tokenizer.json", full)
+    shutil.rmtree(out, ignore_errors=True)
+    run(SCRIPTS.parent / "target/release/ember", "quantise", "--model", full,
+        "--calibration", scratch / "calibration.txt", "--out", out)
+    run(sys.executable, SCRIPTS / "dequantise.py", "--model", out, "--out", dequantised)
+    record_reference(dequantised, out, scratch)
 
 
 def record_reference(model, out, scratch):
