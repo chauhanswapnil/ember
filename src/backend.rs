@@ -60,15 +60,23 @@ pub trait Backend {
         rotation: &Self::Tensor,
     ) -> Result<Self::Tensor>;
 
-    /// Adds the keys and values to the cache at `first_position`, then lets each
-    /// query attend to its own position and all earlier ones. A row of `queries`
+    /// Puts the keys and values in the cache, from `first_position` on.
+    fn store(
+        &self,
+        keys: &Self::Tensor,
+        values: &Self::Tensor,
+        cache: &mut Self::LayerCache,
+        first_position: usize,
+    ) -> Result<()>;
+
+    /// Lets each query attend to its own position and all earlier ones, which must
+    /// be in the cache. The first row of `queries` is at `first_position`, and a row
     /// holds one or more heads for every key-value head.
     fn attention(
         &self,
         queries: &Self::Tensor,
-        keys: &Self::Tensor,
-        values: &Self::Tensor,
-        cache: &mut Self::LayerCache,
+        heads: usize,
+        cache: &Self::LayerCache,
         first_position: usize,
     ) -> Result<Self::Tensor>;
 

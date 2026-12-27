@@ -551,6 +551,22 @@ fn attention_kernels(head_dim: usize, precision: Precision) -> [Kernel; 3] {
     [store.into(), one.into(), batch]
 }
 
+fn attention_params(
+    cache: &LayerCache,
+    heads: usize,
+    first_position: usize,
+    tokens: usize,
+) -> AttentionParams {
+    AttentionParams {
+        heads: heads as u32,
+        kv_heads: cache.shape.kv_heads as u32,
+        head_dim: cache.shape.head_dim as u32,
+        capacity: cache.shape.capacity as u32,
+        first_position: first_position as u32,
+        tokens: tokens as u32,
+    }
+}
+
 /// Attention reads whole blocks of 32 positions.
 fn whole_blocks(shape: CacheShape) -> CacheShape {
     CacheShape {
@@ -849,42 +865,26 @@ impl Backend for Metal {
         Ok(x)
     }
 
-    fn attention(
+    fn store(
         &self,
-        queries: &Tensor,
         keys: &Tensor,
         values: &Tensor,
         cache: &mut LayerCache,
         first_position: usize,
-    ) -> Result<Tensor> {
+    ) -> Result<()> {
         let CacheShape {
             kv_heads,
             head_dim,
             capacity,
         } = cache.shape;
-        let (tokens, heads) = (queries.rows, queries.cols / head_dim);
-        if heads > 4 * kv_heads {
-            bail!("the Metal backend supports up to 4 heads per key-value head");
-        }
+        let tokens = keys.rows;
         assert!(first_position + tokens <= capacity);
-        assert_eq!((keys.rows, keys.cols), (tokens, kv_heads * head_dim));
-        assert_eq!((values.rows, values.cols), (tokens, kv_heads * head_dim));
-        let [store, one, batch] = attention_kernels(head_dim, cache.precision);
-        let store_grid = match cache.precision {
-            Precision::Byte => Grid::Groups([kv_heads, tokens, 1], 1),
-            _ => Grid::Threads([head_dim / 4, kv_heads, tokens]),
-        };
-        let params = AttentionParams {
-            heads: heads as u32,
-            kv_heads: kv_heads as u32,
-            head_dim: head_dim as u32,
-            capacity: capacity as u32,
-            first_position: first_position as u32,
-            tokens: tokens as u32,
-        };
+        assert_eq!(keys.cols, kv_heads * head_dim);
+        assert_eq!((values.rows, values.cols), (tokens, keys.cols));
+        let [store, ..] = attention_kernels(head_dim, cache.precision);
         self.record(Dispatch {
             kernel: store,
-            params: Some(&params),
+            params: Some(&attention_params(cache, kv_heads, first_position, tokens)),
             buffers: &[
                 (&keys.buffer, keys.offset),
                 (&values.buffer, values.offset),
@@ -892,8 +892,32 @@ impl Backend for Metal {
                 (&cache.values.buffer, 0),
             ],
             scratch: &[],
-            grid: store_grid,
-        })?;
+            grid: match cache.precision {
+                Precision::Byte => Grid::Groups([kv_heads, tokens, 1], 1),
+                _ => Grid::Threads([head_dim / 4, kv_heads, tokens]),
+            },
+        })
+    }
+
+    fn attention(
+        &self,
+        queries: &Tensor,
+        heads: usize,
+        cache: &LayerCache,
+        first_position: usize,
+    ) -> Result<Tensor> {
+        let CacheShape {
+            kv_heads,
+            head_dim,
+            capacity,
+        } = cache.shape;
+        let tokens = queries.rows;
+        if heads > 4 * kv_heads {
+            bail!("the Metal backend supports up to 4 heads per key-value head");
+        }
+        assert!(first_position + tokens <= capacity);
+        assert_eq!(queries.cols, heads * head_dim);
+        let [_, one, batch] = attention_kernels(head_dim, cache.precision);
 
         let out = self.new_tensor(tokens, queries.cols)?;
         let head_bytes = head_dim * size_of::<f32>();
@@ -921,7 +945,7 @@ impl Backend for Metal {
         };
         self.record(Dispatch {
             kernel,
-            params: Some(&params),
+            params: Some(&attention_params(cache, heads, first_position, tokens)),
             buffers: &[
                 (&queries.buffer, queries.offset),
                 (&cache.keys.buffer, 0),
