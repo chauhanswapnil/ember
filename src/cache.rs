@@ -11,7 +11,7 @@ pub(crate) const GROWTH: usize = 256;
 
 /// How many earlier states of the recurrent layers to keep. Each takes 53 MB for
 /// Qwen3.5-4B. docs/decisions.md shows what more or fewer would do.
-const CHECKPOINTS: usize = 4;
+const CHECKPOINTS: usize = 6;
 
 /// Made by [`crate::model::Model::new_cache`]. Takes memory as it fills.
 pub struct KvCache<B: Backend> {
