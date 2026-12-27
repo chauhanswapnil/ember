@@ -131,6 +131,39 @@ the first run. **It needs the 8-bit cache to stay within 8 GB.**
 
 Nothing has been run on a machine with 8 GB.
 
+## The whole session, Qwen3.5-4B
+
+Commit `57e8703`, 2026-12-27, on mains power with the usual apps open. Three in four layers
+of this model keep a state of fixed size instead of a cache that grows. It fits with either
+cache, and swap did not grow.
+
+```sh
+scripts/download_hybrid_4b.sh
+target/release/ember session --backend metal --model models/Qwen3.5-4B-4bit \
+    --session scripts/session.json
+```
+
+| 32 turns | Qwen3.5-4B, 16-bit | Qwen3.5-4B, 8-bit | Qwen3-4B, 8-bit |
+| --- | --- | --- | --- |
+| All memory, `scripts/memory_probe.c` | 4,979 MB | 4,400 MB | 5,295 MB |
+| Footprint in that run | 1,944 MB | 1,366 MB | 3,032 MB |
+| Mapped weights | 3,034 MB | 3,034 MB | 2,263 MB |
+| Reading new prompt tokens | 248 s | 233 s | 407 and 417 s |
+| Writing replies | 276 s | 292 s | 346 and 349 s |
+| Reply tokens/s, turn 1 | 34.5 | 34.6 | 35.8 |
+| Reply tokens/s, turn 32 | 11.9 | 11.0 | 8.5 |
+
+- **Prompt reuse works as with Qwen3.** In the four turns where the conversation changes
+  further back, Ember returned to a [checkpoint](decisions.md#recurrent-layers-keep-six-earlier-states)
+  and reused 9.8%, 53.9%, 72.5% and 73.9% of the prompt. With Qwen3-4B, whose cache can be
+  cut anywhere, it was 10.3%, 53.8%, 72.7% and 73.7%.
+- **8 bits save less here**, 579 MB, because there is less cache to shrink, and replies take
+  about 6% longer. What they cost in quality has not been measured for this model.
+- **The weights include 667 MB for images**, which Ember doesn't use. A file without them
+  should bring the totals to about 4.3 and 3.7 GB.
+- **Not quite like for like.** Qwen3.5 splits the same text into about 5% more tokens, and
+  the runs of Qwen3-4B were partly on battery.
+
 ## The same session with faster prompt attention
 
 Commit `7e7b493` against `3f7eff2`, 2026-12-27, on mains power, with a 16-bit cache. For
