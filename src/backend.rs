@@ -75,6 +75,10 @@ pub trait Backend {
         first_position: usize,
     ) -> Result<()>;
 
+    /// The keys and the values of the first `filled` positions, each as
+    /// `[kv_head][position][head_dim]`. For looking inside, not for running a model.
+    fn read_cache(&self, cache: &Self::LayerCache, filled: usize) -> Result<[Vec<f32>; 2]>;
+
     /// Lets each query attend to its own position and all earlier ones, which must
     /// be in the cache. The first row of `queries` is at `first_position`, and a row
     /// holds one or more heads for every key-value head.

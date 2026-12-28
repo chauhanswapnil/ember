@@ -25,7 +25,8 @@ use objc2_metal::{
 
 use crate::backend::{Backend, CacheShape, DeltaShape, DeltaWeights, Precision};
 use crate::error::{Error, Result, bail};
-use crate::tensor::{self, Halves, Weights};
+use crate::ops::{self, Stored};
+use crate::tensor::{self, F16, Halves, Weights};
 
 type Buffer = Retained<ProtocolObject<dyn MTLBuffer>>;
 type Pipeline = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
@@ -174,6 +175,20 @@ pub struct DeltaState {
 struct Growing {
     memory: Arc<MmapRaw>,
     buffer: Buffer,
+}
+
+impl Growing {
+    /// # Safety
+    ///
+    /// It must hold rows of `T` in this shape, and nothing may write to it meanwhile.
+    unsafe fn unpack<T: Stored>(&self, shape: CacheShape, filled: usize) -> Vec<f32> {
+        let len = shape.rows() * T::row_len(shape.head_dim);
+        assert!(len * size_of::<T>() <= self.buffer.length());
+        // SAFETY: the buffer covers that much of the mapping, which starts at a page
+        // boundary. The rest is up to the caller.
+        let rows = unsafe { std::slice::from_raw_parts(self.memory.as_ptr().cast::<T>(), len) };
+        ops::unpack(rows, shape.capacity, filled, shape.head_dim)
+    }
 }
 
 // These mirror the structs of the same names in `kernels.metal`.
@@ -966,6 +981,21 @@ impl Backend for Metal {
                 Precision::Byte => Grid::Groups([kv_heads, tokens, 1], 1),
                 _ => Grid::Threads([head_dim / 4, kv_heads, tokens]),
             },
+        })
+    }
+
+    fn read_cache(&self, cache: &LayerCache, filled: usize) -> Result<[Vec<f32>; 2]> {
+        autoreleasepool(|_| self.work.borrow_mut().finish())?;
+        let (shape, stored) = (cache.shape, [&cache.keys, &cache.values]);
+        assert!(filled <= shape.capacity);
+        // SAFETY: the GPU has finished, and nothing else writes to the cache while it is
+        // borrowed here. The types are those that the kernels store.
+        Ok(unsafe {
+            match cache.precision {
+                Precision::Half => stored.map(|s| s.unpack::<F16>(shape, filled)),
+                Precision::Full => stored.map(|s| s.unpack::<f32>(shape, filled)),
+                Precision::Byte => stored.map(|s| s.unpack::<i8>(shape, filled)),
+            }
         })
     }
 

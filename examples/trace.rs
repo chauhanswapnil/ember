@@ -7,20 +7,12 @@
 //! `time` measures the same reply without recording anything, because recording slows
 //! the engine. A second pass, slower again, only splits that time between layers.
 //!
-//! `serve` does both for any question typed into the page, on this computer only.
-//!
-//! cargo run --release --example trace -- serve cpu|metal MODEL_DIR
 //! cargo run --release --example trace -- record MODEL_DIR CACHE_BITS "QUESTION" OUT.js
 //! cargo run --release --example trace -- time cpu|metal MODEL_DIR CACHE_BITS OUT.js DEVICE
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::Command;
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ember::backend::{Backend, Precision};
 use ember::config;
@@ -33,6 +25,9 @@ use ember::tokenizer::Tokenizer;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
+mod shared;
+use shared::{balance, base64, likeliest, softmax};
+
 const MOST_NEW_TOKENS: usize = 100;
 /// Longer questions make a recording that is slow to draw.
 const MOST_PROMPT_TOKENS: usize = 250;
@@ -40,21 +35,14 @@ const MOST_PROMPT_TOKENS: usize = 250;
 const CANDIDATES: usize = 6;
 /// Timed passes over the reply, after one that is not counted.
 const PASSES: usize = 7;
-/// The same for a question typed into the page, where someone is waiting.
-const PASSES_LIVE: usize = 3;
-const PORT: u16 = 8091;
-/// The most that the page may send.
-const MOST_BYTES: u64 = 16 * 1024;
 
-const USAGE: &str = "usage: trace serve cpu|metal MODEL_DIR
-       trace record MODEL_DIR CACHE_BITS QUESTION OUT.js
+const USAGE: &str = "usage: trace record MODEL_DIR CACHE_BITS QUESTION OUT.js
        trace time cpu|metal MODEL_DIR CACHE_BITS OUT.js DEVICE";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["serve", backend, model] => serve(backend, Path::new(model)),
         ["record", model, bits, question, out] => {
             let subject = Subject::load(Path::new(model))?;
             let bits = Bits::parse(bits)?;
@@ -580,159 +568,6 @@ fn split_steps<B: Backend>(
     Ok(passes.iter().map(|passes| medians(passes)).collect())
 }
 
-/// A question from the page, and where to send the answer.
-struct Question {
-    text: String,
-    client: TcpStream,
-}
-
-/// Answers questions one at a time. The page gets a line of JSON for everything that
-/// happens, as soon as it does.
-fn serve(backend: &str, directory: &Path) -> Result<()> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))
-        .map_err(|e| Error::new(format!("cannot serve the page on port {PORT}: {e}")))?;
-    let subject = Subject::load(directory)?;
-    let timer = timer(backend, directory, &device())?;
-    let (sender, questions) = mpsc::channel();
-    thread::spawn(move || {
-        for client in listener.incoming().flatten() {
-            let sender = sender.clone();
-            // Browsers open connections that they may never use.
-            thread::spawn(move || handle(client, &sender));
-        }
-    });
-    println!("Open http://localhost:{PORT} in a browser. Ctrl-C stops it.");
-    for Question { text, mut client } in questions {
-        if let Err(error) = answer(&subject, &timer, &text, &mut client) {
-            // Fails if the page is gone, and then nobody is waiting for it.
-            let _ = send(&mut client, &json!({"error": error.to_string()}));
-        }
-    }
-    Ok(())
-}
-
-fn answer(subject: &Subject, timer: &Timer, text: &str, client: &mut TcpStream) -> Result<()> {
-    let prompt = subject.prompt(text)?;
-    for bits in [Bits::Sixteen, Bits::Eight] {
-        let name = bits as usize;
-        let recorded = subject.describe(bits, text, &prompt);
-        send(client, &json!({"bits": name, "record": recorded}))?;
-        let chosen = subject.record(bits, &prompt, &mut |step| {
-            send(client, &json!({"bits": name, "step": step}))
-        })?;
-        let tokens = Tokens {
-            prompt: prompt.clone(),
-            chosen,
-        };
-        send(client, &json!({"bits": name, "timing": true}))?;
-        let measured = timer(bits, &tokens, PASSES_LIVE)?;
-        send(client, &json!({"bits": name, "time": measured}))?;
-    }
-    Ok(())
-}
-
-fn send(client: &mut TcpStream, line: &Value) -> Result<()> {
-    client
-        .write_all(format!("{line}\n").as_bytes())
-        .map_err(|e| Error::new(format!("the page is gone: {e}")))
-}
-
-fn handle(mut client: TcpStream, questions: &mpsc::Sender<Question>) {
-    let Some((path, body)) = read_request(&client) else {
-        return respond(&mut client, "400 Bad Request", "text/plain", b"bad request");
-    };
-    let file = match (path.as_str(), body) {
-        ("/ask", Some(text)) => {
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n";
-            if client.write_all(head.as_bytes()).is_ok() {
-                let _ = questions.send(Question { text, client });
-            }
-            return;
-        }
-        ("/", None) => "index.html",
-        ("/record-16.js", None) => "record-16.js",
-        ("/record-8.js", None) => "record-8.js",
-        ("/time-16.js", None) => "time-16.js",
-        ("/time-8.js", None) => "time-8.js",
-        _ => return respond(&mut client, "404 Not Found", "text/plain", b"not found"),
-    };
-    let kind = match file {
-        "index.html" => "text/html",
-        _ => "text/javascript",
-    };
-    let pages = Path::new(env!("CARGO_MANIFEST_DIR")).join("visualiser");
-    match fs::read(pages.join(file)) {
-        Ok(content) => respond(&mut client, "200 OK", kind, &content),
-        Err(_) => respond(&mut client, "404 Not Found", "text/plain", b"not found"),
-    }
-}
-
-fn respond(client: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    // Fails if the browser no longer wants it.
-    let _ = client
-        .write_all(head.as_bytes())
-        .and_then(|()| client.write_all(body));
-}
-
-/// The path, and the body if it is a POST. Turns away what does not come from the page
-/// itself, because any site that is open in the browser can send requests here.
-fn read_request(client: &TcpStream) -> Option<(String, Option<String>)> {
-    let patience = Some(Duration::from_secs(10));
-    client.set_read_timeout(patience).ok()?;
-    let mut reader = BufReader::new(client.take(4 * MOST_BYTES));
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let mut words = line.split(' ');
-    let (method, path) = (words.next()?.to_owned(), words.next()?.to_owned());
-
-    let ours =
-        |host: &str| host == format!("localhost:{PORT}") || host == format!("127.0.0.1:{PORT}");
-    let (mut allowed, mut length) = (false, 0);
-    loop {
-        line.clear();
-        reader.read_line(&mut line).ok()?;
-        let header = line.trim_end();
-        if header.is_empty() {
-            break;
-        }
-        let (name, value) = header.split_once(':')?;
-        let value = value.trim();
-        match name.to_ascii_lowercase().as_str() {
-            "host" => allowed = ours(value),
-            "origin" if !value.strip_prefix("http://").is_some_and(ours) => return None,
-            "content-length" => length = value.parse().ok()?,
-            _ => {}
-        }
-    }
-    if !allowed || length > MOST_BYTES {
-        return None;
-    }
-    match method.as_str() {
-        "GET" => Some((path, None)),
-        "POST" => {
-            let mut body = vec![0; length as usize];
-            reader.read_exact(&mut body).ok()?;
-            Some((path, Some(String::from_utf8(body).ok()?)))
-        }
-        _ => None,
-    }
-}
-
-/// What the page calls this computer.
-fn device() -> String {
-    let chip = Command::new("sysctl")
-        .args(["-n", "machdep.cpu.brand_string"])
-        .output();
-    match chip {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-        _ => "this computer".to_owned(),
-    }
-}
-
 /// The median of each column.
 fn medians(rows: &[Vec<f64>]) -> Vec<f64> {
     let column = |i: usize| {
@@ -741,54 +576,4 @@ fn medians(rows: &[Vec<f64>]) -> Vec<f64> {
         values[values.len() / 2]
     };
     (0..rows[0].len()).map(column).collect()
-}
-
-/// As the engine does it to the keys and queries of a model without recurrent layers.
-fn balance(query_norm: &mut [f32], key_norm: &mut [f32]) {
-    let half = key_norm.len() / 2;
-    for i in 0..half {
-        let largest = key_norm[i].abs().max(key_norm[i + half].abs());
-        let factor = largest.log2().round().exp2();
-        if factor.is_normal() {
-            for i in [i, i + half] {
-                key_norm[i] /= factor;
-                query_norm[i] *= factor;
-            }
-        }
-    }
-}
-
-fn softmax(logits: &[f32]) -> Vec<f64> {
-    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let weights: Vec<f64> = logits.iter().map(|l| f64::from(l - max).exp()).collect();
-    let sum: f64 = weights.iter().sum();
-    weights.iter().map(|w| w / sum).collect()
-}
-
-/// The first one if several are equal, as in [`argmax`].
-fn likeliest(chances: &[f64], count: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..chances.len()).collect();
-    let likelier = |a: &usize, b: &usize| chances[*b].total_cmp(&chances[*a]).then(a.cmp(b));
-    order.select_nth_unstable_by(count, likelier);
-    order.truncate(count);
-    order.sort_by(likelier);
-    order
-}
-
-fn base64(bytes: impl Iterator<Item = u8>) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes: Vec<u8> = bytes.collect();
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let mut group = [0; 3];
-        group[..chunk.len()].copy_from_slice(chunk);
-        let bits = u32::from_be_bytes([0, group[0], group[1], group[2]]);
-        for i in 0..4 {
-            out.push(match i <= chunk.len() {
-                true => DIGITS[(bits >> (18 - 6 * i)) as usize & 63] as char,
-                false => '=',
-            });
-        }
-    }
-    out
 }

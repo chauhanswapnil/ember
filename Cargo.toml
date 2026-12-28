@@ -38,6 +38,11 @@ objc2-metal = { version = "0.3", default-features = false, features = [
     "objc2-core-foundation",
 ] }
 
+# Has tests of its own, which cargo doesn't look for in examples.
+[[example]]
+name = "chat"
+test = true
+
 [profile.release]
 debug = "line-tables-only"
 

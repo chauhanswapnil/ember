@@ -146,3 +146,17 @@ left to the compiler.
 
 There is no regular-expression engine. The tokeniser's split pattern is
 hand-written and refuses to load a tokeniser that uses a different one.
+
+## The chat never changes what was said
+
+Qwen3's chat template with thinking turned off puts an empty thinking block before a reply,
+and takes it out again once there is a next question. `examples/chat` leaves it in. The
+conversation then only gets longer, which has two advantages: only the new question has to
+be read, not the last reply again, and the cache still holds exactly what every earlier word
+was chosen from, so any of them can be looked into.
+
+The price is a prompt that differs a little from what the model was trained on.
+
+The chat keeps a 16-bit cache and stops at 8,192 tokens. That is 1.2 GB for Qwen3-4B, which
+with its weights makes 3.5 GB. It always takes the most likely token, so a reply can be
+repeated exactly.

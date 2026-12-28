@@ -422,6 +422,20 @@ pub struct KeysValues<'a, T> {
     pub capacity: usize,
 }
 
+/// Every head's first `filled` rows of keys or values from a cache as plain numbers,
+/// `[kv_head][position][head_dim]`.
+pub fn unpack<T: Stored>(rows: &[T], capacity: usize, filled: usize, head_dim: usize) -> Vec<f32> {
+    let row_len = T::row_len(head_dim);
+    let mut out = Vec::with_capacity(rows.len() / row_len / capacity * filled * head_dim);
+    for head in rows.chunks_exact(capacity * row_len) {
+        for row in head[..filled * row_len].chunks_exact(row_len) {
+            let scale = T::scale(row, head_dim);
+            out.extend(row[..head_dim].iter().map(|x| x.widen() * scale));
+        }
+    }
+    out
+}
+
 /// Causal grouped-query attention.
 ///
 /// `queries` and `out` are `[token][head][head_dim]`, and the first token is at

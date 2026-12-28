@@ -4,16 +4,26 @@ A page that replays one real reply from inside Ember. Open `index.html` in a bro
 needs no server. The tour on it explains one word in nine short steps, for people who are
 new to this.
 
-To ask your own question, [download the model and make its 4-bit
-version](../README.md#try-it), serve the page from the engine and open http://localhost:8091.
-Only this computer can reach it, and nothing leaves it.
+## The chat
 
-```sh
-cargo run --release --example trace -- serve metal models/Qwen3-0.6B-4bit   # or cpu
-```
+`scripts/chat.sh` starts a chat with a model on your computer, in `chat.html`, at
+http://localhost:8091. Only this computer can reach it, and what you type stays on it. "See
+how it answered" opens a reply in `index.html`.
 
-Everything on it was recorded or measured. The engine itself is unchanged, so this costs
-nothing when it isn't used: `examples/trace.rs` listens through `Model::forward_observed`.
+Nothing is recorded while the model writes, so that a chat runs at full speed. When you get
+to a word, `examples/chat/inside.rs` has the engine run the token before it once more, on the
+conversation that is still in its cache (`Model::run_again`). So a word near the end of a long
+chat doesn't need the chat to be read again. Each word gets checked: the model must choose
+it again with the same score, and the attention must give the engine's own output to within
+1% in every layer.
+
+The time per word comes from the chat itself. How it splits between layers is only in the
+recording below, because measuring that slows the engine.
+
+## The recording
+
+Everything on it was recorded or measured, by `examples/trace.rs`, which listens through
+`Model::forward_observed`. That costs nothing when it isn't used.
 
 - `record` runs the CPU backend and keeps the attention of every head, the best guess after
   every layer and the likeliest tokens. The engine does not keep attention weights, so they

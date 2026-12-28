@@ -33,16 +33,28 @@ be read for it.
   <img src="docs/images/cost-light.png" alt="Three panels for the word blue: its 99.7% chance, the 5.7 ms it took on an Apple M4, and the 379 MB that had to be read.">
 </picture>
 
-With the model on your computer too, [the same page answers your own questions](#try-it).
+With Ember on your own computer, you can [chat with a model](#try-it) and open any of its
+replies on the same page.
 
 ## Try it
 
-You need [Rust](https://www.rust-lang.org/tools/install) 1.89 or later and about 2 GB of
-disk space. On a Mac:
+You need [Rust](https://www.rust-lang.org/tools/install) 1.89 or later and about 5 GB of
+disk space.
 
 ```sh
 git clone https://github.com/chauhanswapnil/ember
 cd ember
+scripts/chat.sh
+```
+
+This opens a chat in your browser. The first time, it downloads Qwen3-4B in 4 bits, which
+is 2.3 GB. The model runs on your computer, and nothing you type leaves it. The page shows
+the speed and the memory as the chat grows, and "See how it answered" under a reply opens
+that reply in the visualiser.
+
+To run a smaller model from the terminal, on a Mac:
+
+```sh
 scripts/download_model.sh
 cargo run --release -- generate --backend metal \
     --model models/Qwen3-0.6B --prompt "The capital of France is"
@@ -50,13 +62,12 @@ cargo run --release -- generate --backend metal \
 
 Without `--backend metal` it runs on the CPU, which also works on Linux.
 
-To ask your own questions on the page, make the 4-bit version of the model, which takes a few
-minutes, and open http://localhost:8091:
+The chat offers every Qwen3 model that is in `models/`. This one is quick but weak to talk to.
+To make its 4-bit version, which takes a few minutes:
 
 ```sh
 cargo run --release -- quantise --model models/Qwen3-0.6B \
     --calibration scripts/calibration.txt --out models/Qwen3-0.6B-4bit
-cargo run --release --example trace -- serve metal models/Qwen3-0.6B-4bit   # or cpu
 ```
 
 ## How it compares
@@ -96,7 +107,8 @@ memory.
 | `src/tokenizer.rs` | byte-level BPE |
 | `src/quantise.rs`, `src/perplexity.rs` | making 4-bit checkpoints; measuring their quality |
 | `src/verify.rs`, `src/bench.rs`, `src/session.rs` | comparison with the reference; measurements; replaying a recorded agent session |
-| `examples/trace.rs`, `visualiser/` | recording one reply from outside the engine; the page that shows it |
+| `examples/chat/`, `visualiser/chat.html` | the chat: a small server on your computer, and its page |
+| `examples/trace.rs`, `visualiser/index.html` | recording one reply from outside the engine; the page that shows it |
 
 ## Licence
 
