@@ -20,6 +20,9 @@ small,.s{font-size:14px;color:var(--soft)}
 button,select{font:inherit;color:inherit;background:var(--fill);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
 button:hover{border-color:var(--ink)}:focus-visible{outline:3px solid var(--think);outline-offset:2px}
 [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#ask{display:flex;flex-wrap:wrap;gap:8px;padding-block:14px 6px}#ask input{flex:1 1 240px;font:inherit;font-size:17px;min-height:48px;padding:0 14px;color:inherit;background:var(--bg);border:2px solid var(--ink);border-radius:8px}
+#ask button{min-height:48px;background:var(--look);color:#17110f;border-color:transparent;font-weight:600;min-width:96px}#ask p{flex:1 0 100%;max-width:none;min-height:1.5em}button:disabled{opacity:.45;cursor:default}
+pre{overflow-x:auto;background:var(--fill);border:1px solid var(--line);border-radius:8px;padding:14px;margin:14px 0;font-size:14px}[hidden]{display:none!important}
 #bar{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line)}
 #bar .in{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding-block:8px}
 #speed{min-width:132px}#play{min-width:92px;background:var(--ink);color:var(--bg);font-weight:600}
@@ -67,6 +70,7 @@ button:hover{border-color:var(--ink)}:focus-visible{outline:3px solid var(--thin
 @media(max-width:480px){#rows button,#rh{font-size:13px}#rows .row,#rh{gap:7px}#heads{grid-template-columns:repeat(2,minmax(0,1fr))}#bar{position:static}}
 </style></head><body>
 <header><div class="in"><h1>Follow one word</h1><p>A real reply from a small language model, recorded inside the Ember engine. Press play, or pick any word, to see how it was made.</p></div></header>
+<form class="in" id="ask" hidden><input id="ask-text" maxlength="600" autocomplete="off" aria-label="Your question" placeholder="Ask the model anything short"><button id="ask-go">Ask</button><p class="s" id="ask-now" role="status">Ember will answer here and show you every step.</p></form>
 <div id="bar"><div class="in">
 <button id="play">Play</button><button id="prev" aria-label="Previous word">‹</button><button id="next" aria-label="Next word">›</button>
 <input id="at" type="range" min="0" value="0" aria-label="Word of the reply">
@@ -88,10 +92,12 @@ button:hover{border-color:var(--ink)}:focus-visible{outline:3px solid var(--thin
 <div><h2>What it had to read</h2><p class="big" id="mb"></p><p class="s" id="mbs"></p><div id="cells" aria-hidden="true"></div><p class="s" id="cs"></p></div>
 </div></section>
 <section class="band" id="fork"><div class="in"><h2 id="ft"></h2><p id="fp" style="margin-top:10px"></p><div class="two" id="two"></div></div></section>
+<section class="band" id="own"><div class="in"><h2>Ask it your own question</h2><p style="margin-top:10px">This page replays one recorded reply. With Ember on your own Mac, the same page has a question box, and the words appear as the model makes them. Nothing you type leaves your computer. In Ember's folder, run:</p>
+<pre><code id="cmd">cargo run --release --example trace -- serve metal models/Qwen3-0.6B-4bit</code></pre><button id="copy">Copy command</button></div></section>
 <section class="band"><div class="in"><h2>What is real here</h2><div id="how">
 <p><b>Where it looked.</b> These are the engine's own numbers. Running its attention again on what was recorded gave exactly the same output, to the last bit, for every word and layer. The page rounds them to steps of 0.4%.</p>
 <p><b>Best guess so far.</b> This is what the model would say if it stopped at that layer. The real model never stops early, so early guesses are often nonsense.</p>
-<p><b>Time.</b> Recording slows the engine, so the total comes from separate runs with nothing recorded. The split between layers comes from further runs. All are medians of 7 runs.</p>
+<p><b>Time.</b> Recording slows the engine, so the total comes from separate runs with nothing recorded. The split between layers comes from further runs. All are medians of <span id="passes"></span> runs.</p>
 <p><b>Words.</b> The model works in tokens: words, parts of words, and hidden markers such as “start”. Thinking mode was off. Looking somewhere often does not prove that it caused the answer.</p>
 <p><b>Setup.</b> Qwen3-0.6B with 4-bit weights. <span id="setup"></span> The most likely word is always taken, so the reply is the same every time.</p>
 <p><b>What it had to read</b> is worked out from the size of the model file and the cache, not measured.</p>
@@ -108,10 +114,11 @@ const isMark=t=>t in names||!t.trim();
 const name=t=>names[t]??(t.trim()==='**'?'** (bold)':t.includes('\ufffd')?'(part of a symbol)':t.trim()?t.replace(/\n/g,'↵').trim():t.replace(/ /g,'␣').replace(/\n/g,'↵'));
 const quote=t=>isMark(t)?`the “${name(t)}” marker`:`“${name(t)}”`;
 // A run: the recording, its timings and every token in order.
-const runs=Object.fromEntries([16,8].map(b=>{const r=E['record'+b],t=E['time'+b];
- return[b,{...r,time:t,tokens:[...r.prompt.map(p=>p[1]),...r.steps.map(s=>s.text)],P:r.prompt.length}]}));
+const make=(r,t)=>({...r,time:t,tokens:[...r.prompt.map(p=>p[1]),...r.steps.map(s=>s.text)],P:r.prompt.length});
+let runs={16:make(E.record16,E.time16),8:make(E.record8,E.time8)};
 const bytes=s=>s.raw??=Uint8Array.from(atob(s.looked),c=>c.charCodeAt());
-let bits=16,k=0,layer=null,head=null,playing=false,elapsed=0,last=0,R=runs[16];
+const example=runs;
+let follow=false,bits=16,k=0,layer=null,head=null,playing=false,elapsed=0,last=0,R=runs[16];
 const top=(w,from=1)=>{let b=from;for(let i=from;i<w.length;i++)if(w[i]>w[b])b=i;return b};
 
 // How much each position was looked at: one head, one layer's average or everything's.
@@ -121,18 +128,26 @@ function looks(l,h){const s=R.steps[k],raw=bytes(s),n=R.P+k,out=new Float64Array
 // The first layer from which the guess is the final word and stays so.
 function settled(s){let i=R.layers;while(i&&s.layers[i-1][0]===s.text)i--;return i}
 
+const room=()=>Math.max(256,Math.ceil((R.P+R.steps.length-1)/256)*256);
+function addWord(t,i){const b=el('button',isMark(t)?'mark':'',isMark(t)?name(t):t.replace(/\n+/g,'↵'));b.dataset.i=i;
+ $(i<R.P?'q':'a').append(b);if(i>=R.P&&/\n/.test(t))$('a').append(el('br'))}
 function build(){
- R=runs[bits];$('q').replaceChildren();$('a').replaceChildren();
- R.tokens.forEach((t,i)=>{const b=el('button',isMark(t)?'mark':'',isMark(t)?name(t):t.replace(/\n+/g,'↵'));b.dataset.i=i;
-  $(i<R.P?'q':'a').append(b);if(i>=R.P&&/\n/.test(t))$('a').append(el('br'))});
- $('at').max=R.steps.length-1;k=Math.min(k,R.steps.length-1);
- for(const b of[16,8])$('b'+b).ariaPressed=b===bits;
- $('cells').replaceChildren(...Array.from({length:Math.max(256,R.cacheCapacity)},()=>el('i')));
- $('dev').textContent=`${R.time.backend==='metal'?'GPU':'CPU'}: ${R.time.device}. Median of 7 runs.`;
- $('setup').textContent=`Recorded on the CPU, Ember's reference; timed on ${R.time.device}.`;
+ R=runs[bits];$('q').replaceChildren();$('a').replaceChildren();R.tokens.forEach(addWord);
+ k=Math.min(k,R.steps.length-1);
+ for(const b of[16,8]){$('b'+b).ariaPressed=b===bits;$('b'+b).disabled=!runs[b]?.steps.length}
+ timed();
 }
-const scale=E.time16.steps[1]<.03?10:1,speeds=[1,10*scale,40*scale];
-speeds.forEach((s,i)=>{const o=el('option','',i?`${s}× slower`:'Real speed');o.value=s;$('speed').append(o)});$('speed').value=speeds[2];
+// What depends on the timings, which arrive after the words of a live reply.
+function timed(){
+ const t=R.time;$('at').max=R.steps.length-1;$('play').disabled=!t;
+ if(room()!==$('cells').children.length)$('cells').replaceChildren(...Array.from({length:room()},()=>el('i')));
+ $('dev').textContent=t?`${t.backend==='metal'?'GPU':'CPU'}: ${t.device}. Median of ${t.passes} runs.`:'Measured once the reply is complete, because recording slows the engine.';
+ $('passes').textContent=(t??E.time16).passes;
+ $('setup').textContent=`Recorded on the CPU, Ember's reference${t?`; timed on the ${t.backend==='metal'?'GPU':'CPU'} of ${t.device}`:''}.`+(t?.otherChoices?` On the GPU, ${t.otherChoices} of the words would have been another near-tied one.`:'');
+ if(!t)return;
+ const slow=t.steps[Math.min(1,t.steps.length-1)]<.03?10:1,pick=Math.max(0,$('speed').options.length?$('speed').selectedIndex:2);
+ $('speed').replaceChildren(...[1,10*slow,40*slow].map((x,i)=>{const o=el('option','',i?`${x}× slower`:'Real speed');o.value=x;return o}));$('speed').selectedIndex=pick;
+}
 
 function drawWords(){
  const w=looks(layer,head),n=R.P+k,max=Math.max(...w.slice(1),.02);
@@ -155,38 +170,39 @@ function drawHeads(){
 }
 let rowsFor='';
 function drawRows(){
- const s=R.steps[k],p=R.time.parts[k],key=bits+'/'+k;
- if(rowsFor!==key){rowsFor=key;const most=Math.max(...Array.from({length:R.layers},(_,l)=>p[2*l]+p[2*l+1]));
+ const s=R.steps[k],p=R.time?.parts[k],key=bits+'/'+k+!!p;
+ if(rowsFor!==key){rowsFor=key;const most=p&&Math.max(...Array.from({length:R.layers},(_,l)=>p[2*l]+p[2*l+1]));
   $('rows').replaceChildren(...s.layers.map(([g,c],l)=>{const w=looks(l),i=top(w),b=el('button','row');
    const guess=el('span',g===s.text?'won':'',`${name(g)} ${pct(c)}`),t=el('span','t');
-   for(const[j,cls]of[[0,'look'],[1,'think']]){const u=el('u',cls);u.style.width=p[2*l+j]/most*96+'%';t.append(u)}
-   t.title=`${(p[2*l]*1e3).toFixed(2)} ms looking back, ${(p[2*l+1]*1e3).toFixed(2)} ms working it out`;
+   if(p)for(const[j,cls]of[[0,'look'],[1,'think']]){const u=el('u',cls);u.style.width=p[2*l+j]/most*96+'%';t.append(u)}
+   if(p)t.title=`${(p[2*l]*1e3).toFixed(2)} ms looking back, ${(p[2*l+1]*1e3).toFixed(2)} ms working it out`;
    b.append(el('span','n',l+1),el('i','',`${name(R.tokens[i])} ${pct(w[i])}`),guess,t);
    b.onclick=()=>{stop();head=null;layer=layer===l?null:l;draw()};return b}))}
  [...$('rows').children].forEach((b,l)=>{b.classList.toggle('on',l===layer);b.ariaPressed=l===layer;b.classList.toggle('ahead',playing&&layer!=null&&l>layer)});
 }
 function drawWord(){
- const s=R.steps[k],p=R.time.parts[k],ms=R.time.steps[k]*1e3,L=R.layers,n=R.P+k;
+ const s=R.steps[k],p=R.time?.parts[k],ms=p&&R.time.steps[k]*1e3,L=R.layers,n=R.P+k;
  const at=settled(s);
  $('making').textContent=s.text in names?'Deciding to stop':`Making “${name(s.text)}”`;
  $('at').value=k;$('at').setAttribute('aria-valuetext',`${k+1} of ${R.steps.length}: ${name(s.text)}`);
  $('chance').textContent=pct(s.candidates[0][1]);
  $('cand').replaceChildren(...s.candidates.map(([t,c],i)=>{const d=el('div','c'+(i?'':' won')),bar=el('div'),u=el('u');u.style.width=c*100+'%';bar.append(u);d.append(el('span','',name(t)),bar,el('em','',pct(c)));return d}));
- const sum=f=>p.reduce((a,x,i)=>f(i)?a+x:a,0),parts=[['look','Looking back',sum(i=>i<2*L&&i%2===0)],['think','Working it out',sum(i=>i<2*L&&i%2===1)],['choose','Scoring all 151,936 words',p[2*L]]],all=parts.reduce((a,x)=>a+x[2],0);
+ $('split').hidden=$('parts').hidden=!p;$('ms').textContent='…';
+ if(p){const sum=f=>p.reduce((a,x,i)=>f(i)?a+x:a,0),parts=[['look','Looking back',sum(i=>i<2*L&&i%2===0)],['think','Working it out',sum(i=>i<2*L&&i%2===1)],['choose','Scoring all 151,936 words',p[2*L]]],all=parts.reduce((a,x)=>a+x[2],0);
  $('ms').textContent=ms<20?ms.toFixed(1)+' ms':Math.round(ms)+' ms';
  $('split').replaceChildren(...parts.map(x=>{const u=el('u',x[0]);u.style.width=x[2]/all*100+'%';return u}));
- $('parts').replaceChildren(...parts.map(x=>{const d=el('div'),a=el('span');a.append(el('span','key '+x[0]),x[1]);d.append(a,el('b','',Math.round(x[2]/all*100)+'%'));return d}));
+ $('parts').replaceChildren(...parts.map(x=>{const d=el('div'),a=el('span');a.append(el('span','key '+x[0]),x[1]);d.append(a,el('b','',Math.round(x[2]/all*100)+'%'));return d}))}
  const cache=n*R.cacheBytesPerToken;
  $('mb').textContent=mb(R.weightBytes+(k?cache:0));
  $('mbs').textContent=k?`Every word needs the whole model read again: ${mb(R.weightBytes)}. On top comes the cache, the notes it keeps on earlier words: ${mb(cache)}.`:`The first word is made while reading your ${R.P}-token question in one go, which also fills the cache.`;
  [...$('cells').children].forEach((c,i)=>c.className=i>=n?'':i>=n-s.read?'w':'f');
- $('cs').textContent=`The cache holds ${n} of ${R.cacheCapacity<256?256:R.cacheCapacity} places, ${mb(cache)}. Each square is one token; red is new.`;
+ $('cs').textContent=`The cache holds ${n} of ${room()} places, ${mb(cache)}. Each square is one token; red is new.`;
  $('when').textContent=at===L-1?`Of ${L} layers, only the last settled on it.`:`It passes through ${L} layers. From layer ${at+1} on, this is the best guess.`;
 }
 let drawn='';
-function draw(){const key=bits+'/'+k;if(drawn!==key){drawn=key;drawWord()}drawRows();drawWords();drawHeads()}
+function draw(){const key=bits+'/'+k+!!R.time;if(drawn!==key){drawn=key;drawWord()}drawRows();drawWords();drawHeads()}
 function stop(){playing=false;$('play').textContent='Play'}
-function go(i,l=null){k=Math.max(0,Math.min(R.steps.length-1,i));layer=l;head=null;elapsed=0;draw()}
+function go(i,l=null){follow=false;k=Math.max(0,Math.min(R.steps.length-1,i));layer=l;head=null;elapsed=0;draw()}
 // Playback follows the measured times, slowed by one factor.
 function tick(now){if(!playing)return;elapsed+=(now-last)/1e3/+$('speed').value;last=now;
  let moved=k;while(elapsed>=R.time.steps[moved]){if(moved===R.steps.length-1){stop();layer=null;elapsed=0;return draw()}elapsed-=R.time.steps[moved++]}
@@ -199,22 +215,58 @@ $('play').onclick=()=>{if(playing){stop();return draw()}if(k===R.steps.length-1)
 $('prev').onclick=()=>{stop();go(k-1)};$('next').onclick=()=>{stop();go(k+1)};
 $('at').oninput=()=>{stop();go(+$('at').value)};
 document.querySelectorAll('.text').forEach(t=>t.onclick=e=>{const b=e.target.closest('button');if(b&&+b.dataset.i>=R.P){stop();go(b.dataset.i-R.P)}});
-function use(b,i=k){stop();bits=b;k=i;layer=head=null;drawn=rowsFor='';build();draw()}
+function use(b,i=k){stop();follow=false;bits=b;k=i;layer=head=null;drawn=rowsFor='';build();draw()}
 $('b16').onclick=()=>use(16);$('b8').onclick=()=>use(8);
 addEventListener('keydown',e=>{if(e.target.closest('input,select,button'))return;const f={ArrowLeft:'prev',ArrowRight:'next',' ':'play'}[e.key];if(f){e.preventDefault();$(f).click()}});
 
 // Where the two replies part.
-const [A,B]=[runs[16],runs[8]];let d=0;while(d<Math.min(A.steps.length,B.steps.length)&&A.steps[d].token===B.steps[d].token)d++;
-{const[a,b]=[A.steps[d],B.steps[d]];
- $('ft').textContent='Half the cache, and one close call changes the reply';
- $('fp').textContent=`Storing the cache in 8 bits instead of 16 nearly halves it, but rounds the model's notes. For ${d} words nothing changes. Then “${name(a.text)}” and “${name(b.text)}” are almost tied, the rounding tips the balance, and the rest goes another way. Both replies are correct. This is one example, not a measure of quality.`;
- $('two').replaceChildren(...[[16,A],[8,B]].map(([bit,r])=>{const box=el('div'),p=el('p','reply'),say=(c,l)=>p.append(el('span',c,l.map(s=>s.text in names?'':s.text).join('')));
-  say('',r.steps.slice(0,d));p.append(el('mark','',r.steps[d].text));say('after',r.steps.slice(d+1));
-  box.append(el('h3','',`${bit}-bit cache, ${(r.cacheBytesPerToken/1024).toFixed(0)} KB a token`),p);
-  for(const t of[a.text,b.text]){const c=r.steps[d].candidates.find(x=>x[0]===t),v=el('div','c'+(t===r.steps[d].text?' won':'')),bar=el('div'),u=el('u');u.style.width=c[1]*100+'%';bar.append(u);v.append(el('span','',name(t)),bar,el('em','',pct(c[1])));box.append(v)}
+function fork(){
+ const A=runs[16],B=runs[8];$('fork').hidden=!(A?.time&&B?.time);if($('fork').hidden)return;
+ const n=Math.min(A.steps.length,B.steps.length),reply=r=>r.steps.map(s=>s.text in names?'':s.text).join('');let d=0;
+ while(d<n&&A.steps[d].token===B.steps[d].token)d++;
+ const size=r=>(r.cacheBytesPerToken/1024).toFixed(0)+' KB a token';
+ if(d===n){$('ft').textContent='Half the cache, and the same reply';
+  $('fp').textContent=`Storing the cache in 8 bits instead of 16 nearly halves it, from ${size(A)} to ${size(B)}, but rounds the model's notes. This time every word stayed the same. The chances behind them did move a little: switch between the two above to compare.`;
+  return $('two').replaceChildren()}
+ const[a,b]=[A.steps[d],B.steps[d]],close=a.candidates[0][1]-(a.candidates.find(c=>c[0]===b.text)?.[1]??0)<.15;
+ $('ft').textContent=close?'Half the cache, and one close call changes the reply':'Half the cache, and the reply changes';
+ $('fp').textContent=`Storing the cache in 8 bits instead of 16 nearly halves it, but rounds the model's notes. ${d?`For ${d} word${d>1?'s':''} nothing changes. Then`:'At the very first word,'} the rounding turns “${name(a.text)}” into “${name(b.text)}”${close?', which were almost tied,':''} and the rest goes another way. ${runs===example?'Both replies are correct. ':''}This is one example, not a measure of quality.`;
+ $('two').replaceChildren(...[[16,A],[8,B]].map(([bit,r])=>{const box=el('div'),p=el('p','reply'),say=(c,l)=>p.append(el('span',c,reply({steps:l})));
+  say('',r.steps.slice(0,d));p.append(el('mark','',name(r.steps[d].text)));say('after',r.steps.slice(d+1));
+  box.append(el('h3','',`${bit}-bit cache, ${size(r)}`),p);
+  for(const t of[a.text,b.text]){const c=r.steps[d].candidates.find(x=>x[0]===t)?.[1]??0,v=el('div','c'+(t===r.steps[d].text?' won':'')),bar=el('div'),u=el('u');u.style.width=c*100+'%';bar.append(u);v.append(el('span','',name(t)),bar,el('em','',c?pct(c):'low'));box.append(v)}
   const g=el('button','','See this moment');g.style.marginTop='14px';g.onclick=()=>{use(bit,d);$('bar').scrollIntoView()};box.append(g);return box}));
 }
+
+// Served by `trace serve`: a question goes to the engine, and a line comes back for
+// everything that happens.
+const live=['localhost','127.0.0.1'].includes(location.hostname)&&location.protocol==='http:';
+$('ask').hidden=!live;$('own').hidden=live;
+function heard(m){
+ if(m.error)throw new Error(m.error);
+ if(m.record){if(m.bits===16)runs={};runs[m.bits]=make({...m.record,steps:[]},null);
+  $('ask-now').textContent=m.bits===16?'Reading your question…':'Now the same question with an 8-bit cache. You can explore the first reply already.';fork();return}
+ const r=runs[m.bits];
+ if(m.step){r.steps.push(m.step);r.tokens.push(m.step.text);
+  if(m.bits===16){$('ask-now').textContent=`Recording word ${r.steps.length}. This is slower than normal, because everything is kept.`;
+   if(r.steps.length===1){stop();bits=16;k=0;layer=head=null;follow=true;drawn=rowsFor='';build()}
+   else if(R===r){addWord(m.step.text,r.tokens.length-1);timed()}
+   if(follow)k=r.steps.length-1;if(R===r)draw()}
+  else if(r.steps.length===1)$('b8').disabled=false;
+  else if(R===r){addWord(m.step.text,r.tokens.length-1);timed();draw()}}
+ if(m.timing)$('ask-now').textContent=`Timing the ${m.bits}-bit reply in normal runs…`;
+ if(m.time){r.time=m.time;if(R===r){timed();draw()}fork();
+  if(m.bits===8)$('ask-now').textContent='Done. Press play to watch it at the measured speed, or pick a word.'+(runs[16].steps.at(-1).text in names?'':' The reply was cut off at 100 tokens.')}
+}
+$('ask').onsubmit=async e=>{e.preventDefault();const text=$('ask-text').value.trim();if(!text)return $('ask-text').focus();
+ $('ask-go').disabled=true;$('ask-now').textContent='Waiting for Ember…';
+ try{const reader=(await fetch('ask',{method:'POST',body:text})).body.pipeThrough(new TextDecoderStream()).getReader();
+  for(let rest='';;){const{done,value}=await reader.read();if(done)break;const lines=(rest+value).split('\n');rest=lines.pop();lines.forEach(l=>heard(JSON.parse(l)))}
+  if(!runs[8]?.time)throw new Error('Ember stopped before it was done. Look at the terminal that it runs in.')}
+ catch(error){$('ask-now').textContent=error instanceof TypeError?'Ember is not answering. Is it still running in the terminal?':error.message}
+ $('ask-go').disabled=false};
+$('copy').onclick=()=>navigator.clipboard.writeText($('cmd').textContent).then(()=>$('copy').textContent='Copied',()=>getSelection().selectAllChildren($('cmd')));
 build();
 // Start on the first word that names the right box.
-k=Math.max(0,R.steps.findIndex(s=>s.text===' blue'));draw();
+k=Math.max(0,R.steps.findIndex(s=>s.text===' blue'));draw();fork();
 }</script></body></html>

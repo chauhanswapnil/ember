@@ -3,6 +3,13 @@
 A page that replays one real reply from inside Ember. Open `index.html` in a browser; it
 needs no server.
 
+To ask your own question, serve the page from the engine and open http://localhost:8091.
+Only this computer can reach it, and nothing leaves it.
+
+```sh
+cargo run --release --example trace -- serve metal models/Qwen3-0.6B-4bit   # or cpu
+```
+
 Everything on it was recorded or measured. The engine itself is unchanged, so this costs
 nothing when it isn't used: `examples/trace.rs` listens through `Model::forward_observed`.
 
@@ -13,6 +20,8 @@ nothing when it isn't used: `examples/trace.rs` listens through `Model::forward_
   pass that nothing observes.
 - `time` measures the same reply with nothing recorded, then again to split the time
   between layers. On Metal the split is GPU time with one kernel at a time.
+
+To make the recording that comes with the page again:
 
 ```sh
 model=models/Qwen3-0.6B-4bit

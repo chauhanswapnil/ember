@@ -7,63 +7,106 @@
 //! `time` measures the same reply without recording anything, because recording slows
 //! the engine. A second pass, slower again, only splits that time between layers.
 //!
+//! `serve` does both for any question typed into the page, on this computer only.
+//!
+//! cargo run --release --example trace -- serve cpu|metal MODEL_DIR
 //! cargo run --release --example trace -- record MODEL_DIR CACHE_BITS "QUESTION" OUT.js
 //! cargo run --release --example trace -- time cpu|metal MODEL_DIR CACHE_BITS OUT.js DEVICE
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
-use std::time::Instant;
+use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ember::backend::{Backend, Precision};
 use ember::config;
-use ember::cpu::Cpu;
 use ember::error::{Error, Result};
 use ember::model::{Input, Logits, Model};
 use ember::ops::{self, KeysValues, Stored, argmax};
 use ember::safetensors::SafeTensors;
 use ember::tensor::{F16, Matrix};
 use ember::tokenizer::Tokenizer;
+use rayon::prelude::*;
 use serde_json::{Value, json};
 
-const MOST_NEW_TOKENS: usize = 200;
+const MOST_NEW_TOKENS: usize = 100;
+/// Longer questions make a recording that is slow to draw.
+const MOST_PROMPT_TOKENS: usize = 250;
 /// How many of the most likely tokens to keep.
 const CANDIDATES: usize = 6;
 /// Timed passes over the reply, after one that is not counted.
 const PASSES: usize = 7;
+/// The same for a question typed into the page, where someone is waiting.
+const PASSES_LIVE: usize = 3;
+const PORT: u16 = 8091;
+/// The most that the page may send.
+const MOST_BYTES: u64 = 16 * 1024;
 
-const USAGE: &str = "usage: trace record MODEL_DIR CACHE_BITS QUESTION OUT.js
+const USAGE: &str = "usage: trace serve cpu|metal MODEL_DIR
+       trace record MODEL_DIR CACHE_BITS QUESTION OUT.js
        trace time cpu|metal MODEL_DIR CACHE_BITS OUT.js DEVICE";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["record", model, "16", question, out] => {
-            record::<F16>(Path::new(model), 16, Precision::Half, question, out)
-        }
-        ["record", model, "8", question, out] => {
-            record::<i8>(Path::new(model), 8, Precision::Byte, question, out)
+        ["serve", backend, model] => serve(backend, Path::new(model)),
+        ["record", model, bits, question, out] => {
+            let subject = Subject::load(Path::new(model))?;
+            let bits = Bits::parse(bits)?;
+            let prompt = subject.prompt(question)?;
+            let mut recorded = subject.describe(bits, question, &prompt);
+            let mut steps = Vec::new();
+            let chosen = subject.record(bits, &prompt, &mut |step| {
+                steps.push(step);
+                Ok(())
+            })?;
+            println!("{} + {} tokens", prompt.len(), chosen.len());
+            recorded["steps"] = json!(steps);
+            save(out, &format!("record{}", bits as usize), &recorded)
         }
         ["time", backend, model, bits, out, device] => {
-            let precision = match bits {
-                "8" => Precision::Byte,
-                "16" => Precision::Half,
-                _ => return Err(Error::new(USAGE)),
-            };
             let recorded = Path::new(out).with_file_name(format!("record-{bits}.js"));
-            let measured = match backend {
-                "cpu" => time(|| Ok(Cpu), Path::new(model), precision, &recorded)?,
-                #[cfg(target_os = "macos")]
-                "metal" => time_metal(Path::new(model), precision, &recorded)?,
-                _ => return Err(Error::new(USAGE)),
-            };
-            let mut measured = measured;
-            measured["device"] = json!(device);
-            measured["backend"] = json!(backend);
+            let timer = timer(backend, Path::new(model), device)?;
+            let measured = timer(Bits::parse(bits)?, &load(&recorded)?, PASSES)?;
             save(out, &format!("time{bits}"), &measured)
         }
         _ => Err(Error::new(USAGE)),
     }
+}
+
+/// How the cache stores a number.
+#[derive(Clone, Copy)]
+enum Bits {
+    Eight = 8,
+    Sixteen = 16,
+}
+
+impl Bits {
+    fn parse(text: &str) -> Result<Self> {
+        match text {
+            "8" => Ok(Bits::Eight),
+            "16" => Ok(Bits::Sixteen),
+            _ => Err(Error::new(USAGE)),
+        }
+    }
+
+    fn precision(self) -> Precision {
+        match self {
+            Bits::Eight => Precision::Byte,
+            Bits::Sixteen => Precision::Half,
+        }
+    }
+}
+
+/// What the model read, and then what it chose.
+struct Tokens {
+    prompt: Vec<u32>,
+    chosen: Vec<u32>,
 }
 
 /// Writes a script rather than JSON, which a page opened from disk may not read.
@@ -105,17 +148,16 @@ struct Recorder<'a, T> {
     queries: Vec<f32>,
     /// `[layer][head][position]`, for the last token.
     looked: Vec<f32>,
-    /// Probabilities after each layer.
-    lens: Vec<Vec<f64>>,
+    /// What the output matrix would read after each layer but the last.
+    early: Vec<f32>,
 }
 
 impl<'a, T: Stored> Recorder<'a, T> {
-    fn new(model: &'a Model, directory: &Path, capacity: usize) -> Result<Self> {
+    fn new(model: &'a Model, checkpoint: &SafeTensors, capacity: usize) -> Result<Self> {
         let config = model.config();
         if config.hybrid.is_some() {
             return Err(Error::new("only Qwen3 models can be recorded"));
         }
-        let checkpoint = SafeTensors::open(&directory.join("model.safetensors"))?;
         let matrices = model.matrices();
         let output = matrices[0].1;
         let find = |name: String| {
@@ -155,7 +197,7 @@ impl<'a, T: Stored> Recorder<'a, T> {
             count: 0,
             queries: Vec::new(),
             looked: Vec::new(),
-            lens: Vec::new(),
+            early: Vec::new(),
         })
     }
 
@@ -172,9 +214,7 @@ impl<'a, T: Stored> Recorder<'a, T> {
                         *x /= w;
                     }
                     ops::rms_norm(&mut x, &self.last_norm, self.model.config().norm_eps);
-                    let mut logits = vec![0.0; self.output.rows()];
-                    ops::linear(self.output, &x, &mut logits);
-                    self.lens.push(softmax(&logits));
+                    self.early.extend(x);
                 }
             }
             Input::AttentionOutput(layer) => self.look(layer, last),
@@ -266,96 +306,149 @@ impl<'a, T: Stored> Recorder<'a, T> {
         self.looked.extend(looked);
     }
 
+    /// Probabilities after each layer. `logits` are those after the last.
+    fn guesses(&self, logits: &[f32]) -> Vec<Vec<f64>> {
+        // One multiplication for all layers reads the matrix once.
+        let mut all = vec![0.0; (self.layers.len() - 1) * logits.len()];
+        ops::linear(self.output, &self.early, &mut all);
+        all.extend(logits);
+        all.par_chunks_exact(logits.len()).map(softmax).collect()
+    }
+
     /// Of the last token in this pass.
     fn position(&self) -> usize {
         self.first + self.count - 1
     }
 }
 
-fn record<T: Stored>(
-    directory: &Path,
-    bits: usize,
-    precision: Precision,
-    question: &str,
-    out: &str,
-) -> Result<()> {
-    let tokenizer = Tokenizer::load(&directory.join("tokenizer.json"))?;
-    let stop_tokens = config::stop_tokens(directory, &tokenizer)?;
-    let model = Model::load(directory)?;
-    let config = model.config();
-    let show = |token: u32| {
-        let bytes = tokenizer.decode(token).unwrap_or_default();
-        String::from_utf8_lossy(bytes).into_owned()
-    };
-
-    // Qwen3's chat template with thinking turned off.
-    let prompt = tokenizer.encode(&format!(
-        "<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-    ));
-    let limit = prompt.len() + MOST_NEW_TOKENS;
-    let mut recorder = Recorder::<T>::new(&model, directory, limit)?;
-    let mut cache = model.new_cache(limit, precision)?;
-    let mut plain = model.new_cache(limit, precision)?;
-    let mut tokens = prompt.clone();
-    let mut steps = Vec::new();
-    loop {
-        let new = &tokens[cache.len()..];
-        (recorder.first, recorder.count) = (cache.len(), new.len());
-        recorder.looked.clear();
-        recorder.lens.clear();
-        let logits =
-            model.forward_observed(new, &mut cache, Logits::Last, &mut |input, cols, x| {
-                recorder.observe(input, cols, x);
-            })?;
-        assert!(
-            logits == model.forward(new, &mut plain, Logits::Last)?,
-            "recording changed the result"
-        );
-        recorder.lens.push(softmax(&logits));
-
-        let token = argmax(&logits) as u32;
-        let last = &recorder.lens[config.layers - 1];
-        let layers = recorder.lens.iter().map(|chances| {
-            let best = likeliest(chances, 1)[0];
-            json!([show(best as u32), chances[best], chances[token as usize]])
-        });
-        let candidates = likeliest(last, CANDIDATES).into_iter();
-        steps.push(json!({
-            "read": new.len(),
-            "token": token,
-            "text": show(token),
-            "candidates": candidates.map(|id| json!([show(id as u32), last[id]])).collect::<Value>(),
-            "layers": layers.collect::<Value>(),
-            // In steps of 1/255, `[layer][head][position]`.
-            "looked": base64(recorder.looked.iter().map(|w| (w * 255.0).round() as u8)),
-        }));
-        if stop_tokens.contains(&token) || steps.len() == MOST_NEW_TOKENS {
-            break;
-        }
-        tokens.push(token);
-    }
-
-    let weights = directory.join("model.safetensors");
-    let weights = fs::metadata(&weights).map_err(|e| Error::in_file(&weights, e))?;
-    let row = T::row_len(config.head_dim) * size_of::<T>();
-    let recorded = json!({
-        "question": question,
-        "cacheBits": bits,
-        "layers": config.layers,
-        "heads": config.heads,
-        "weightBytes": weights.len(),
-        "cacheBytesPerToken": 2 * row * config.kv_heads * config.layers,
-        "cacheCapacity": cache.capacity(),
-        "prompt": prompt.iter().map(|t| json!([t, show(*t)])).collect::<Value>(),
-        "steps": steps,
-    });
-    let reply: String = tokens[prompt.len()..].iter().map(|t| show(*t)).collect();
-    println!("{} + {} tokens: {reply}", prompt.len(), steps.len());
-    save(out, &format!("record{bits}"), &recorded)
+/// A model to record, on the CPU backend.
+struct Subject {
+    model: Model,
+    tokenizer: Tokenizer,
+    stop_tokens: Vec<u32>,
+    checkpoint: SafeTensors,
+    weight_bytes: u64,
 }
 
-/// The recorded prompt, and then the tokens that the model chose.
-fn load(recorded: &Path) -> Result<(Vec<u32>, Vec<u32>)> {
+impl Subject {
+    fn load(directory: &Path) -> Result<Self> {
+        let tokenizer = Tokenizer::load(&directory.join("tokenizer.json"))?;
+        let weights = directory.join("model.safetensors");
+        let size = fs::metadata(&weights).map_err(|e| Error::in_file(&weights, e))?;
+        Ok(Subject {
+            model: Model::load(directory)?,
+            stop_tokens: config::stop_tokens(directory, &tokenizer)?,
+            tokenizer,
+            checkpoint: SafeTensors::open(&weights)?,
+            weight_bytes: size.len(),
+        })
+    }
+
+    fn show(&self, token: u32) -> String {
+        let bytes = self.tokenizer.decode(token).unwrap_or_default();
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    /// The question in Qwen3's chat template, with thinking turned off.
+    fn prompt(&self, question: &str) -> Result<Vec<u32>> {
+        let prompt = self.tokenizer.encode(&format!(
+            "<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        ));
+        if prompt.len() > MOST_PROMPT_TOKENS {
+            return Err(Error::new(format!(
+                "That question is {} tokens long, and the most is {MOST_PROMPT_TOKENS}.",
+                prompt.len()
+            )));
+        }
+        Ok(prompt)
+    }
+
+    /// What all steps of a reply have in common.
+    fn describe(&self, bits: Bits, question: &str, prompt: &[u32]) -> Value {
+        let config = self.model.config();
+        let row = match bits {
+            Bits::Eight => i8::row_len(config.head_dim) * size_of::<i8>(),
+            Bits::Sixteen => F16::row_len(config.head_dim) * size_of::<F16>(),
+        };
+        json!({
+            "question": question,
+            "cacheBits": bits as usize,
+            "layers": config.layers,
+            "heads": config.heads,
+            "weightBytes": self.weight_bytes,
+            "cacheBytesPerToken": 2 * row * config.kv_heads * config.layers,
+            "prompt": prompt.iter().map(|t| json!([t, self.show(*t)])).collect::<Value>(),
+        })
+    }
+
+    /// Hands every step of the reply to `emit` as soon as it is there, and returns the
+    /// tokens that were chosen.
+    fn record(
+        &self,
+        bits: Bits,
+        prompt: &[u32],
+        emit: &mut dyn FnMut(Value) -> Result<()>,
+    ) -> Result<Vec<u32>> {
+        match bits {
+            Bits::Eight => self.steps::<i8>(bits, prompt, emit),
+            Bits::Sixteen => self.steps::<F16>(bits, prompt, emit),
+        }
+    }
+
+    fn steps<T: Stored>(
+        &self,
+        bits: Bits,
+        prompt: &[u32],
+        emit: &mut dyn FnMut(Value) -> Result<()>,
+    ) -> Result<Vec<u32>> {
+        let model = &self.model;
+        let limit = prompt.len() + MOST_NEW_TOKENS;
+        let mut recorder = Recorder::<T>::new(model, &self.checkpoint, limit)?;
+        let mut cache = model.new_cache(limit, bits.precision())?;
+        let mut plain = model.new_cache(limit, bits.precision())?;
+        let mut new = prompt.to_vec();
+        let mut chosen = Vec::new();
+        loop {
+            (recorder.first, recorder.count) = (cache.len(), new.len());
+            recorder.looked.clear();
+            recorder.early.clear();
+            let logits =
+                model.forward_observed(&new, &mut cache, Logits::Last, &mut |input, cols, x| {
+                    recorder.observe(input, cols, x);
+                })?;
+            assert!(
+                logits == model.forward(&new, &mut plain, Logits::Last)?,
+                "recording changed the result"
+            );
+            let after = recorder.guesses(&logits);
+
+            let token = argmax(&logits) as u32;
+            let last = after.last().expect("a model has layers");
+            let guesses = after.iter().map(|chances| {
+                let best = likeliest(chances, 1)[0];
+                json!([self.show(best as u32), chances[best]])
+            });
+            let candidates = likeliest(last, CANDIDATES).into_iter();
+            let candidates = candidates.map(|id| json!([self.show(id as u32), last[id]]));
+            chosen.push(token);
+            emit(json!({
+                "read": new.len(),
+                "token": token,
+                "text": self.show(token),
+                "candidates": candidates.collect::<Value>(),
+                "layers": guesses.collect::<Value>(),
+                // In steps of 1/255, `[layer][head][position]`.
+                "looked": base64(recorder.looked.iter().map(|w| (w * 255.0).round() as u8)),
+            }))?;
+            if self.stop_tokens.contains(&token) || chosen.len() == MOST_NEW_TOKENS {
+                return Ok(chosen);
+            }
+            new = vec![token];
+        }
+    }
+}
+
+fn load(recorded: &Path) -> Result<Tokens> {
     let text = fs::read_to_string(recorded).map_err(|e| Error::in_file(recorded, e))?;
     let bad = || Error::in_file(recorded, "not a recording");
     let json = text.split_once(" = ").ok_or_else(bad)?.1;
@@ -366,23 +459,72 @@ fn load(recorded: &Path) -> Result<(Vec<u32>, Vec<u32>)> {
         let ids = list.iter().map(|item| key(item).map(|id| id as u32));
         ids.collect::<Option<_>>().ok_or_else(bad)
     };
-    Ok((
-        ids(&json["prompt"], &|t| t[0].as_u64())?,
-        ids(&json["steps"], &|s| s["token"].as_u64())?,
-    ))
+    Ok(Tokens {
+        prompt: ids(&json["prompt"], &|t| t[0].as_u64())?,
+        chosen: ids(&json["steps"], &|s| s["token"].as_u64())?,
+    })
 }
 
-/// Seconds for each step of the reply, as in normal use.
+/// Measures a reply that many times over with one kind of cache.
+type Timer = Box<dyn Fn(Bits, &Tokens, usize) -> Result<Value>>;
+
+fn timer(backend: &str, directory: &Path, device: &str) -> Result<Timer> {
+    let device = device.to_owned();
+    match backend {
+        "cpu" => {
+            let model = Model::load(directory)?;
+            Ok(Box::new(move |bits, tokens, passes| {
+                let (steps, other) = time_steps(&model, bits.precision(), tokens, passes)?;
+                let mut last = Instant::now();
+                let mut lap = || {
+                    let now = Instant::now();
+                    let seconds = (now - last).as_secs_f64();
+                    last = now;
+                    seconds
+                };
+                let parts = split_steps(&model, bits.precision(), tokens, passes, &mut lap)?;
+                Ok(json!({"backend": "cpu", "device": device, "passes": passes,
+                    "steps": steps, "otherChoices": other, "parts": parts}))
+            }))
+        }
+        #[cfg(target_os = "macos")]
+        "metal" => {
+            use ember::metal::Metal;
+            let model = Model::load_on(Metal::new()?, directory)?;
+            // Runs one kernel at a time, which is slower but shows the GPU time of each.
+            let profiled = Model::load_on(Metal::profiled()?, directory)?;
+            Ok(Box::new(move |bits, tokens, passes| {
+                let (steps, other) = time_steps(&model, bits.precision(), tokens, passes)?;
+                let mut lap = || {
+                    let profile = profiled.backend().take_profile();
+                    profile.values().map(|(_, seconds)| seconds).sum()
+                };
+                let parts = split_steps(&profiled, bits.precision(), tokens, passes, &mut lap)?;
+                Ok(
+                    json!({"backend": "metal", "device": device, "passes": passes,
+                    "steps": steps, "otherChoices": other, "parts": parts}),
+                )
+            }))
+        }
+        _ => Err(Error::new(USAGE)),
+    }
+}
+
+/// Seconds for each step of the reply, as in normal use, and how many steps would have
+/// chosen another token than the recorded one. That can happen on another backend when
+/// two are nearly tied, and the amount of work stays the same.
 fn time_steps<B: Backend>(
     model: &Model<B>,
     precision: Precision,
-    prompt: &[u32],
-    chosen: &[u32],
-) -> Result<Vec<f64>> {
+    Tokens { prompt, chosen }: &Tokens,
+    count: usize,
+) -> Result<(Vec<f64>, usize)> {
     let mut passes = Vec::new();
-    for pass in 0..=PASSES {
+    let mut other = 0;
+    for pass in 0..=count {
         let mut cache = model.new_cache(prompt.len() + chosen.len(), precision)?;
         let mut seconds = Vec::new();
+        other = 0;
         for (i, token) in chosen.iter().enumerate() {
             let start = Instant::now();
             let logits = match i {
@@ -391,15 +533,13 @@ fn time_steps<B: Backend>(
             };
             let best = argmax(&logits) as u32;
             seconds.push(start.elapsed().as_secs_f64());
-            if best != *token {
-                return Err(Error::new(format!("step {i} chose another token")));
-            }
+            other += usize::from(best != *token);
         }
         if pass > 0 {
             passes.push(seconds);
         }
     }
-    Ok(medians(&passes))
+    Ok((medians(&passes), other))
 }
 
 /// For each step, the time of `[looking back, thinking]` in every layer and then of
@@ -407,13 +547,13 @@ fn time_steps<B: Backend>(
 fn split_steps<B: Backend>(
     model: &Model<B>,
     precision: Precision,
-    prompt: &[u32],
-    chosen: &[u32],
+    Tokens { prompt, chosen }: &Tokens,
+    count: usize,
     lap: &mut dyn FnMut() -> f64,
 ) -> Result<Vec<Vec<f64>>> {
     let layers = model.config().layers;
     let mut passes: Vec<Vec<Vec<f64>>> = vec![Vec::new(); chosen.len()];
-    for pass in 0..=PASSES {
+    for pass in 0..=count {
         let mut cache = model.new_cache(prompt.len() + chosen.len(), precision)?;
         for i in 0..chosen.len() {
             let new = match i {
@@ -440,41 +580,157 @@ fn split_steps<B: Backend>(
     Ok(passes.iter().map(|passes| medians(passes)).collect())
 }
 
-fn time<B: Backend>(
-    backend: impl Fn() -> Result<B>,
-    directory: &Path,
-    precision: Precision,
-    recorded: &Path,
-) -> Result<Value> {
-    let (prompt, chosen) = load(recorded)?;
-    let model = Model::load_on(backend()?, directory)?;
-    let steps = time_steps(&model, precision, &prompt, &chosen)?;
-    let mut last = Instant::now();
-    let mut lap = || {
-        let now = Instant::now();
-        let seconds = (now - last).as_secs_f64();
-        last = now;
-        seconds
-    };
-    let parts = split_steps(&model, precision, &prompt, &chosen, &mut lap)?;
-    Ok(json!({"steps": steps, "parts": parts}))
+/// A question from the page, and where to send the answer.
+struct Question {
+    text: String,
+    client: TcpStream,
 }
 
-/// The parts are GPU time, measured with one kernel at a time.
-#[cfg(target_os = "macos")]
-fn time_metal(directory: &Path, precision: Precision, recorded: &Path) -> Result<Value> {
-    use ember::metal::Metal;
-    let (prompt, chosen) = load(recorded)?;
-    let model = Model::load_on(Metal::new()?, directory)?;
-    let steps = time_steps(&model, precision, &prompt, &chosen)?;
-    drop(model);
-    let model = Model::load_on(Metal::profiled()?, directory)?;
-    let mut lap = || {
-        let profile = model.backend().take_profile();
-        profile.values().map(|(_, seconds)| seconds).sum()
+/// Answers questions one at a time. The page gets a line of JSON for everything that
+/// happens, as soon as it does.
+fn serve(backend: &str, directory: &Path) -> Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))
+        .map_err(|e| Error::new(format!("cannot serve the page on port {PORT}: {e}")))?;
+    let subject = Subject::load(directory)?;
+    let timer = timer(backend, directory, &device())?;
+    let (sender, questions) = mpsc::channel();
+    thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let sender = sender.clone();
+            // Browsers open connections that they may never use.
+            thread::spawn(move || handle(client, &sender));
+        }
+    });
+    println!("Open http://localhost:{PORT} in a browser. Ctrl-C stops it.");
+    for Question { text, mut client } in questions {
+        if let Err(error) = answer(&subject, &timer, &text, &mut client) {
+            // Fails if the page is gone, and then nobody is waiting for it.
+            let _ = send(&mut client, &json!({"error": error.to_string()}));
+        }
+    }
+    Ok(())
+}
+
+fn answer(subject: &Subject, timer: &Timer, text: &str, client: &mut TcpStream) -> Result<()> {
+    let prompt = subject.prompt(text)?;
+    for bits in [Bits::Sixteen, Bits::Eight] {
+        let name = bits as usize;
+        let recorded = subject.describe(bits, text, &prompt);
+        send(client, &json!({"bits": name, "record": recorded}))?;
+        let chosen = subject.record(bits, &prompt, &mut |step| {
+            send(client, &json!({"bits": name, "step": step}))
+        })?;
+        let tokens = Tokens {
+            prompt: prompt.clone(),
+            chosen,
+        };
+        send(client, &json!({"bits": name, "timing": true}))?;
+        let measured = timer(bits, &tokens, PASSES_LIVE)?;
+        send(client, &json!({"bits": name, "time": measured}))?;
+    }
+    Ok(())
+}
+
+fn send(client: &mut TcpStream, line: &Value) -> Result<()> {
+    client
+        .write_all(format!("{line}\n").as_bytes())
+        .map_err(|e| Error::new(format!("the page is gone: {e}")))
+}
+
+fn handle(mut client: TcpStream, questions: &mpsc::Sender<Question>) {
+    let Some((path, body)) = read_request(&client) else {
+        return respond(&mut client, "400 Bad Request", "text/plain", b"bad request");
     };
-    let parts = split_steps(&model, precision, &prompt, &chosen, &mut lap)?;
-    Ok(json!({"steps": steps, "parts": parts}))
+    let file = match (path.as_str(), body) {
+        ("/ask", Some(text)) => {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n";
+            if client.write_all(head.as_bytes()).is_ok() {
+                let _ = questions.send(Question { text, client });
+            }
+            return;
+        }
+        ("/", None) => "index.html",
+        ("/record-16.js", None) => "record-16.js",
+        ("/record-8.js", None) => "record-8.js",
+        ("/time-16.js", None) => "time-16.js",
+        ("/time-8.js", None) => "time-8.js",
+        _ => return respond(&mut client, "404 Not Found", "text/plain", b"not found"),
+    };
+    let kind = match file {
+        "index.html" => "text/html",
+        _ => "text/javascript",
+    };
+    let pages = Path::new(env!("CARGO_MANIFEST_DIR")).join("visualiser");
+    match fs::read(pages.join(file)) {
+        Ok(content) => respond(&mut client, "200 OK", kind, &content),
+        Err(_) => respond(&mut client, "404 Not Found", "text/plain", b"not found"),
+    }
+}
+
+fn respond(client: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    // Fails if the browser no longer wants it.
+    let _ = client
+        .write_all(head.as_bytes())
+        .and_then(|()| client.write_all(body));
+}
+
+/// The path, and the body if it is a POST. Turns away what does not come from the page
+/// itself, because any site that is open in the browser can send requests here.
+fn read_request(client: &TcpStream) -> Option<(String, Option<String>)> {
+    let patience = Some(Duration::from_secs(10));
+    client.set_read_timeout(patience).ok()?;
+    let mut reader = BufReader::new(client.take(4 * MOST_BYTES));
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut words = line.split(' ');
+    let (method, path) = (words.next()?.to_owned(), words.next()?.to_owned());
+
+    let ours =
+        |host: &str| host == format!("localhost:{PORT}") || host == format!("127.0.0.1:{PORT}");
+    let (mut allowed, mut length) = (false, 0);
+    loop {
+        line.clear();
+        reader.read_line(&mut line).ok()?;
+        let header = line.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        let (name, value) = header.split_once(':')?;
+        let value = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "host" => allowed = ours(value),
+            "origin" if !value.strip_prefix("http://").is_some_and(ours) => return None,
+            "content-length" => length = value.parse().ok()?,
+            _ => {}
+        }
+    }
+    if !allowed || length > MOST_BYTES {
+        return None;
+    }
+    match method.as_str() {
+        "GET" => Some((path, None)),
+        "POST" => {
+            let mut body = vec![0; length as usize];
+            reader.read_exact(&mut body).ok()?;
+            Some((path, Some(String::from_utf8(body).ok()?)))
+        }
+        _ => None,
+    }
+}
+
+/// What the page calls this computer.
+fn device() -> String {
+    let chip = Command::new("sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output();
+    match chip {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+        _ => "this computer".to_owned(),
+    }
 }
 
 /// The median of each column.
@@ -512,8 +768,10 @@ fn softmax(logits: &[f32]) -> Vec<f64> {
 /// The first one if several are equal, as in [`argmax`].
 fn likeliest(chances: &[f64], count: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..chances.len()).collect();
-    order.sort_by(|a, b| chances[*b].total_cmp(&chances[*a]));
+    let likelier = |a: &usize, b: &usize| chances[*b].total_cmp(&chances[*a]).then(a.cmp(b));
+    order.select_nth_unstable_by(count, likelier);
     order.truncate(count);
+    order.sort_by(likelier);
     order
 }
 
