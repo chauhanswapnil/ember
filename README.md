@@ -28,6 +28,9 @@ cargo run --release -- quantise --model models/Qwen3-0.6B \
 
 Add `--backend metal` to run on the GPU of a Mac.
 
+[Follow one word](visualiser/README.md) shows what happens inside: a page that replays a
+reply, or answers your own question, and shows where each word came from and what it cost.
+
 `scripts/baseline.sh` checks the output against the reference and measures speed
 and peak memory.
 
@@ -44,5 +47,6 @@ and peak memory.
 | `src/tokenizer.rs` | byte-level BPE |
 | `src/quantise.rs`, `src/perplexity.rs` | making 4-bit checkpoints; measuring their quality |
 | `src/verify.rs`, `src/bench.rs`, `src/session.rs` | comparison with the reference; measurements; replaying a recorded agent session |
+| `examples/trace.rs`, `visualiser/` | recording one reply from outside the engine; the page that shows it |
 
 [docs/decisions.md](docs/decisions.md) records the choices that shaped the code.
