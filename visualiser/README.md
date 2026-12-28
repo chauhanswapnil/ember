@@ -1,7 +1,8 @@
 # Follow one word
 
 A page that replays one real reply from inside Ember. Open `index.html` in a browser; it
-needs no server.
+needs no server. The tour on it explains one word in nine short steps, for people who are
+new to this.
 
 To ask your own question, serve the page from the engine and open http://localhost:8091.
 Only this computer can reach it, and nothing leaves it.
