@@ -15,8 +15,10 @@ This is a real reply from Qwen3-0.6B, recorded inside the engine. Pick any word 
 see which earlier words the model looked at, and how its best guess changed from layer to
 layer. Here it only settles on "blue" at layer 26 of 28.
 
-**[Open the page](https://claude.ai/artifact/5E1atDGx8UzyF3HsSV7dVQ)** to try it, there is nothing to install. If you are new to this,
-start with the tour. It explains one word in nine short steps.
+**[Open the page](https://chauhanswapnil.github.io/ember/visualiser/)** and try it in your
+browser. If you are new to this, start with the tour. It explains one word in nine short steps.
+You can also download this repository and open `visualiser/index.html`, which needs no Rust, no
+model and no internet.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/tour-dark.png">
@@ -31,7 +33,7 @@ be read for it.
   <img src="docs/images/cost-light.png" alt="Three panels for the word blue: its 99.7% chance, the 5.7 ms it took on an Apple M4, and the 379 MB that had to be read.">
 </picture>
 
-With Ember on your own computer, [the same page answers your own questions](visualiser/README.md).
+With the model on your computer too, [the same page answers your own questions](#try-it).
 
 ## Try it
 
