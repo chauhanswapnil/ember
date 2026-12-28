@@ -15,11 +15,13 @@ where time and memory go and what comes next.
 Needs Rust 1.89 or later and 1.5 GB of disk space for the model.
 
 ```sh
+git clone https://github.com/chauhanswapnil/ember
+cd ember
 scripts/download_model.sh
 cargo run --release -- generate --model models/Qwen3-0.6B --prompt "The capital of France is"
 ```
 
-Or with 4-bit weights, which take 384 MB:
+Or with 4-bit weights, which take 384 MB and a few minutes to make:
 
 ```sh
 cargo run --release -- quantise --model models/Qwen3-0.6B \
@@ -50,3 +52,12 @@ and peak memory.
 | `examples/trace.rs`, `visualiser/` | recording one reply from outside the engine; the page that shows it |
 
 [docs/decisions.md](docs/decisions.md) records the choices that shaped the code.
+
+## Licence
+
+[MIT](LICENSE), except `scripts/calibration.txt` and `scripts/long_prompt.json`. Those
+are excerpts of the [WikiText-2](https://huggingface.co/datasets/Salesforce/wikitext)
+training set, which is text by Wikipedia's contributors, under [CC BY-SA
+3.0](https://creativecommons.org/licenses/by-sa/3.0/). The recorded replies and reference
+outputs come from Qwen3-0.6B and Qwen3.5-0.8B, by the Qwen team under Apache 2.0. The
+models themselves are not in this repository.
