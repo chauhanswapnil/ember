@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Ember chat</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#17110f);--ink:light-dark(#17110f,#f6eeea);--soft:light-dark(#6b5f5a,#b3a49d);--line:light-dark(#e6deda,#3a2e29);--fill:light-dark(#f6f1ee,#241b18);--hot:light-dark(#e8401a,#f0592f);--focus:light-dark(#2a5bd7,#5b86f5)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+.in{width:100%;max-width:760px;margin-inline:auto;padding-inline:20px}
+header{border-bottom:1px solid var(--line)}
+header .in{display:flex;gap:10px;align-items:center;padding-block:10px;max-width:none}
+h1{font-size:18px;margin:0;margin-inline-end:auto}
+button,select,textarea{font:inherit;color:inherit}
+button,select{background:none;border:1px solid var(--line);border-radius:8px;min-height:38px;padding:0 12px;cursor:pointer}
+button:hover,select:hover{border-color:var(--ink)}button:disabled,select:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+main{flex:1;overflow-y:auto;scrollbar-gutter:stable}
+#talk{padding-block:28px 12px}
+#empty{margin:18vh 0 0;text-align:center;color:var(--soft)}#empty b{display:block;font-size:26px;line-height:1.3;color:var(--ink);margin-bottom:6px;text-wrap:balance}
+.you{width:fit-content;max-width:85%;margin:0 0 20px auto;padding:9px 15px;border-radius:16px;background:var(--fill);white-space:pre-wrap;overflow-wrap:anywhere}
+.reply{margin-bottom:30px;overflow-wrap:anywhere}
+.reply>:first-child{margin-top:0}
+.reply :is(p,ul,ol,pre,table,blockquote){margin:0 0 12px}.reply :is(h2,h3,h4){font-size:17px;line-height:1.35;margin:20px 0 8px}.reply h2{font-size:20px}
+.reply :is(ul,ol){padding-inline-start:26px}.reply li{margin-bottom:4px}
+.reply code{font:14px/1.5 ui-monospace,monospace;background:var(--fill);border-radius:4px;padding:1px 4px}
+.reply pre{background:var(--fill);border-radius:8px;padding:12px 14px;overflow-x:auto}.reply pre code{padding:0;background:none}
+.reply table{border-collapse:collapse;display:block;overflow-x:auto}.reply :is(td,th){border:1px solid var(--line);padding:5px 10px;text-align:start}
+.reply hr{border:0;border-top:1px solid var(--line);margin:18px 0}.reply blockquote{border-inline-start:3px solid var(--line);padding-inline-start:12px;color:var(--soft)}
+.wait::after{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--hot);animation:beat 1s infinite alternate}
+@keyframes beat{to{opacity:.25}}@media(prefers-reduced-motion:reduce){.wait::after{animation:none}}
+.see{font-size:14px;color:var(--soft);text-underline-offset:3px}.see:hover{color:var(--ink)}.note{font-size:14px;color:var(--soft);margin-inline-end:10px}
+form{display:flex;gap:8px;align-items:end;border:1.5px solid var(--line);border-radius:16px;padding:7px;background:var(--bg)}form:focus-within{border-color:var(--ink)}
+textarea{flex:1;border:0;outline:0;background:none;resize:none;padding:7px 9px;max-height:35vh;field-sizing:content}textarea:focus-visible{outline:none}
+#send{background:var(--ink);color:var(--bg);border-color:transparent;min-width:76px;border-radius:10px;font-weight:600}
+#error{color:var(--hot);margin:0 0 8px}
+#cost{display:flex;flex-wrap:wrap;gap:2px 18px;font-size:13px;color:var(--soft);padding-block:9px 14px;font-variant-numeric:tabular-nums;min-height:44px}
+#cost b{font-weight:600;color:var(--ink)}[hidden]{display:none!important}
+@media(max-width:520px){#models{max-width:42vw}}
+</style></head><body>
+<header><div class="in"><h1>Ember</h1><select id="models" aria-label="Model"></select><button id="new">New chat</button></div></header>
+<main><div class="in" id="talk"><p id="empty" hidden><b>Ask it anything</b>The model runs on this computer, and nothing you type leaves it.</p></div></main>
+<div class="in"><p id="error" role="alert" hidden></p>
+<form id="form"><textarea id="text" rows="1" aria-label="Your message" placeholder="Message" autofocus></textarea><button id="send">Send</button></form>
+<div id="cost"></div></div>
+<script>{
+const $=i=>document.getElementById(i);
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const size=b=>b>=1e9?(b/1e9).toFixed(1)+' GB':Math.round(b/1e6)+' MB';
+let chat,writing=false;
+
+// ---- Markdown, as far as replies use it. Only ever makes text nodes from what the model wrote.
+function inline(to,text){
+ const rule=/(`+)(.+?)\1|\*\*(.+?)\*\*|\*(?![\s*])(.+?)\*/s;
+ for(let m;m=rule.exec(text);text=text.slice(m.index+m[0].length)){
+  to.append(text.slice(0,m.index));
+  if(m[2]!=null)to.append(el('code','',m[2]));else{const e=el(m[3]!=null?'strong':'em');inline(e,m[3]??m[4]);to.append(e)}}
+ to.append(text)}
+function markdown(text){
+ const out=el('div'),lines=text.split('\n'),item=/^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)/,cells=l=>l.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
+ const special=l=>/^\s*(```|#{1,6}\s|>)/.test(l)||item.test(l)||/^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
+ let i=0;const block=(tag,text)=>{const e=el(tag);inline(e,text);out.append(e);return e};
+ while(i<lines.length){const l=lines[i];let m;
+  if(!l.trim()){i++;continue}
+  if(/^\s*```/.test(l)){const code=[];while(++i<lines.length&&!/^\s*```\s*$/.test(lines[i]))code.push(lines[i]);i++;const pre=el('pre');pre.append(el('code','',code.join('\n')));out.append(pre);continue}
+  if(m=/^\s*(#{1,6})\s+(.*)/.exec(l)){block('h'+Math.min(4,m[1].length+1),m[2]);i++;continue}
+  if(/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)){out.append(el('hr'));i++;continue}
+  if(/^\s*>/.test(l)){const q=[];while(i<lines.length&&/^\s*>/.test(lines[i]))q.push(lines[i++].replace(/^\s*>\s?/,''));const b=el('blockquote');b.append(...markdown(q.join('\n')).childNodes);out.append(b);continue}
+  if(l.includes('|')&&/^[\s|:-]*-[\s|:-]*$/.test(lines[i+1]??'')&&lines[i+1].includes('|')){const t=el('table'),row=(tag,l)=>{const r=el('tr');for(const c of cells(l)){const e=el(tag);inline(e,c);r.append(e)}t.append(r)};
+   row('th',l);i+=2;while(i<lines.length&&lines[i].includes('|'))row('td',lines[i++]);out.append(t);continue}
+  if(item.test(l)){const open=[];
+   for(;i<lines.length;i++){const l=lines[i];if(!l.trim()){if(item.test(lines[i+1]??'')||/^\s{2,}\S/.test(lines[i+1]??''))continue;break}
+    if(m=item.exec(l)){const depth=m[1].length,tag=m[2]?'ol':'ul';while(open.length&&open.at(-1).depth>depth)open.pop();
+     let list=open.at(-1);
+     if(!list||list.depth<depth){const e=el(tag);if(m[2])e.start=+m[2];(list?list.e.lastChild:out).append(e);open.push(list={e,depth})}
+     else if(list.e.localName!==tag){const e=el(tag);if(m[2])e.start=+m[2];list.e.after(e);list.e=e}
+     const li=el('li');inline(li,m[3]);list.e.append(li)}
+    else if(/^\s{2,}\S/.test(l)&&!special(l)){const li=open.at(-1).e.lastChild;li.append(el('br'));inline(li,l.trim())}
+    else break}
+   continue}
+  const p=[l];while(++i<lines.length&&lines[i].trim()&&!special(lines[i]))p.push(lines[i]);block('p',p.join('\n'))}
+ return out}
+
+// ---- The conversation.
+function addTurn(question){
+ $('empty').hidden=true;const reply=el('div','reply wait');$('talk').append(el('div','you',question),reply);return{reply,text:'',number:document.querySelectorAll('.reply').length-1}}
+const show=(turn)=>{turn.reply.replaceChildren(...markdown(turn.text).childNodes)};
+function finish(turn,ending){
+ show(turn);turn.reply.classList.remove('wait');const p=el('div');
+ const why={stopped:'Stopped.',full:'This chat is full. Start a new one to go on.'}[ending];if(why)p.append(el('span','note',why));
+ if(turn.text){const a=el('a','see','See how it answered');a.href=`visualiser?chat=${chat.number}&reply=${turn.number}`;a.target='_blank';p.append(a)}
+ turn.reply.append(p)}
+function cost(c){
+ const add=(b,text)=>{const s=el('span');s.append(el('b','',b),text);return s};
+ $('cost').replaceChildren(...[
+  c.speed&&add(c.speed.toFixed(c.speed<10?1:0),' tokens a second'),
+  c.memory&&add(size(chat.weightBytes+c.memory),` of memory: ${size(chat.weightBytes)} model, ${size(c.cacheBytes)} for this chat, ${size(Math.max(0,c.memory-c.cacheBytes))} other`),
+  add(c.tokens.toLocaleString('en'),` of ${chat.limit.toLocaleString('en')} tokens used`)].filter(Boolean))}
+function failed(error){const text=error instanceof TypeError?'Ember is not answering. Is it still running in the terminal?':error.message;$('error').textContent=text;$('error').hidden=false}
+const pinned=()=>{const m=document.querySelector('main');return m.scrollHeight-m.scrollTop-m.clientHeight<60},pin=()=>{const m=document.querySelector('main');m.scrollTop=m.scrollHeight};
+
+function open(state){
+ chat=state.chat;document.querySelectorAll('.you,.reply').forEach(e=>e.remove());$('empty').hidden=chat.turns.length>0;
+ $('models').replaceChildren(...state.models.map(m=>{const o=el('option','',`${m.name} (${size(m.bytes)})`);o.value=m.name;return o}));$('models').value=chat.model;
+ $('models').title=`Runs on the ${state.hardware} of ${state.device}`;
+ for(const t of chat.turns){const turn=addTurn(t.question);turn.text=t.text;finish(turn,t.ending)}
+ cost(chat.cost);pin()}
+const ask=async(path,body)=>{const answer=await(await fetch(path,body==null?{}:{method:'POST',body})).json();if(answer.error)throw new Error(answer.error);return answer};
+function busy(on){writing=on;$('send').textContent=on?'Stop':'Send';$('new').disabled=$('models').disabled=on}
+
+async function say(text){
+ $('error').hidden=true;busy(true);const turn=addTurn(text);let ended=false;pin();
+ try{const answer=await fetch('say',{method:'POST',body:text});if(!answer.ok)throw new Error('That message is too long.');
+  const reader=answer.body.pipeThrough(new TextDecoderStream()).getReader();
+  for(let rest='';;){const{done,value}=await reader.read();if(done)break;
+   const lines=(rest+value).split('\n'),stay=pinned();rest=lines.pop();let last;
+   for(const line of lines){const m=JSON.parse(line);if(m.error)throw new Error(m.error);if(m.cost)last=m.cost;if(m.text)turn.text+=m.text;if(m.ending){ended=true;finish(turn,m.ending)}}
+   if(!ended)show(turn);if(last)cost(last);if(stay)pin()}
+  if(!ended)throw new Error('Ember stopped before the reply was done. Look at the terminal that it runs in.')}
+ catch(error){failed(error);
+  // The question was not taken, so give it back.
+  if(!turn.text&&!ended){turn.reply.previousSibling.remove();turn.reply.remove();if(!$('text').value)$('text').value=text;$('empty').hidden=!!document.querySelector('.reply')}
+  else if(!ended)finish(turn,'stopped')}
+ busy(false)}
+$('form').onsubmit=e=>{e.preventDefault();
+ if(writing)return void ask('stop','').catch(failed);
+ const text=$('text').value.trim();if(!text)return $('text').focus();$('text').value='';$('text').focus();say(text)};
+$('text').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!writing)$('form').requestSubmit()}};
+async function change(path,body){$('error').hidden=true;busy(true);$('send').disabled=true;
+ try{open(await ask(path,body))}catch(error){failed(error);$('models').value=chat.model}
+ $('send').disabled=false;busy(false);$('text').focus()}
+$('new').onclick=()=>change('new','');
+$('models').onchange=()=>{if(chat.turns.length||document.querySelector('.reply')){if(!confirm('Another model starts a new chat. Go on?'))return $('models').value=chat.model}change('model',$('models').value)};
+ask('state').then(open,failed);
+}</script></body></html>

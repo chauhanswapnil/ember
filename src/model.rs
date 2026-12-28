@@ -325,6 +325,32 @@ impl<B: Backend> Model<B> {
         self.run(tokens, B::BATCH, cache, logits, Some(observer))
     }
 
+    /// Runs the token at `position` of the cache once more, showing every matrix input to
+    /// `observer`, and returns its logits. Everything after it stays in the cache.
+    ///
+    /// The token's own keys and values are stored again. They come out the same, except
+    /// that a backend that isn't [`Backend::EXACT`] may round them differently if the
+    /// token was part of a larger batch before.
+    pub fn run_again(
+        &self,
+        token: u32,
+        position: usize,
+        cache: &mut KvCache<B>,
+        observer: &mut Observer,
+    ) -> Result<Vec<f32>> {
+        if cache.has_recurrent_layers() {
+            bail!("a model with recurrent layers cannot run an earlier token again");
+        }
+        let len = cache.len;
+        if position >= len {
+            bail!("position {position} is not in the cache, which holds {len}");
+        }
+        cache.len = position;
+        let result = self.forward_observed(&[token], cache, Logits::Last, observer);
+        cache.len = len;
+        result
+    }
+
     fn run(
         &self,
         tokens: &[u32],

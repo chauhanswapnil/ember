@@ -12,6 +12,21 @@ pub struct PeakMemory {
     pub footprint: Option<u64>,
 }
 
+/// What this process takes now, in bytes, without the pages of the model file. On macOS
+/// this is the footprint, whose peak is in [`PeakMemory`].
+#[cfg(target_os = "macos")]
+pub fn memory_now() -> Option<u64> {
+    usage().map(|info| info.ri_phys_footprint)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn memory_now() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("RssAnon:"))?;
+    let kilobytes: u64 = line.trim().strip_suffix(" kB")?.parse().ok()?;
+    Some(kilobytes * 1024)
+}
+
 pub fn peak_memory() -> PeakMemory {
     // SAFETY: `rusage` is plain data for which zeroes are valid, and getrusage
     // only writes to the struct it is given.
@@ -31,6 +46,11 @@ pub fn peak_memory() -> PeakMemory {
 
 #[cfg(target_os = "macos")]
 fn peak_footprint() -> Option<u64> {
+    usage().map(|info| info.ri_lifetime_max_phys_footprint)
+}
+
+#[cfg(target_os = "macos")]
+fn usage() -> Option<libc::rusage_info_v4> {
     // SAFETY: `rusage_info_v4` is plain data for which zeroes are valid, and it
     // is the type that RUSAGE_INFO_V4 makes proc_pid_rusage write.
     unsafe {
@@ -40,7 +60,7 @@ fn peak_footprint() -> Option<u64> {
             libc::RUSAGE_INFO_V4,
             (&raw mut info).cast::<libc::rusage_info_t>(),
         );
-        (status == 0).then_some(info.ri_lifetime_max_phys_footprint)
+        (status == 0).then_some(info)
     }
 }
 

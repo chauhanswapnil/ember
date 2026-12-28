@@ -211,6 +211,47 @@ fn a_truncated_cache_can_be_continued() {
     assert_eq!(actual, expected);
 }
 
+/// Looking at an earlier token must not disturb the conversation that it is part of.
+#[test]
+fn an_earlier_token_can_run_again() {
+    let (model, tokens) = (model(), tokens());
+    for precision in [Precision::Full, Precision::Half, Precision::Byte] {
+        let mut cache = model.new_cache(tokens.len(), precision).unwrap();
+        let all = model
+            .forward(&tokens[..149], &mut cache, Logits::All)
+            .unwrap();
+        let before = cache.read(model.backend(), 1, 149).unwrap().unwrap();
+        for position in [0, 60, 148] {
+            let mut inputs = 0;
+            let mut count = |_: Input, _: usize, _: &[f32]| inputs += 1;
+            let again = model.run_again(tokens[position], position, &mut cache, &mut count);
+            let vocab = model.config().vocab_size;
+            assert_eq!(again.unwrap(), all[position * vocab..][..vocab]);
+            assert_eq!(inputs, 4 * model.config().layers + 1);
+            assert_eq!(cache.len(), 149);
+        }
+        assert!(cache.read(model.backend(), 1, 149).unwrap().unwrap() == before);
+        assert!(
+            model
+                .run_again(0, 149, &mut cache, &mut |_, _, _| {})
+                .is_err()
+        );
+
+        let last = model.forward(&tokens[149..], &mut cache, Logits::Last);
+        let mut whole = model.new_cache(tokens.len(), precision).unwrap();
+        let expected = model.forward(&tokens, &mut whole, Logits::Last).unwrap();
+        assert_eq!(last.unwrap(), expected);
+    }
+    let hybrid = hybrid_model();
+    let mut cache = hybrid.new_cache(8, Precision::Half).unwrap();
+    hybrid.forward(&[1, 2], &mut cache, Logits::Last).unwrap();
+    assert!(
+        hybrid
+            .run_again(2, 1, &mut cache, &mut |_, _, _| {})
+            .is_err()
+    );
+}
+
 /// Recurrent layers cannot forget single tokens, so they go back to where a prompt
 /// ended, and the rest has to run again.
 #[test]
@@ -450,6 +491,41 @@ mod metal {
                     position += tokens;
                 }
             }
+        }
+    }
+
+    /// What a cache holds, and running a token again when it ran alone before.
+    #[test]
+    fn the_cache_can_be_read_and_a_token_run_again() {
+        let (gpu, tokens) = (model(), tokens());
+        let cpu = Model::load(&fixture("../tiny-4bit")).unwrap();
+        for (precision, tolerance) in [
+            (Precision::Full, 1e-4),
+            (Precision::Half, 5e-3),
+            (Precision::Byte, 5e-2),
+        ] {
+            let mut on_cpu = cpu.new_cache(300, precision).unwrap();
+            let mut on_gpu = gpu.new_cache(300, precision).unwrap();
+            cpu.forward(&tokens, &mut on_cpu, Logits::None).unwrap();
+            gpu.forward(&tokens, &mut on_gpu, Logits::None).unwrap();
+            cpu.forward(&[7], &mut on_cpu, Logits::Last).unwrap();
+            let first = gpu.forward(&[7], &mut on_gpu, Logits::Last).unwrap();
+            // Past 256 positions, so that the heads have moved.
+            gpu.forward(&tokens[..120], &mut on_gpu, Logits::None)
+                .unwrap();
+            cpu.forward(&tokens[..120], &mut on_cpu, Logits::None)
+                .unwrap();
+            for layer in 0..cpu.config().layers {
+                let expected = on_cpu.read(cpu.backend(), layer, 271).unwrap().unwrap();
+                let actual = on_gpu.read(gpu.backend(), layer, 271).unwrap().unwrap();
+                for (actual, expected) in actual.iter().zip(&expected) {
+                    let difference = difference(actual, expected);
+                    println!("layer {layer}, {precision:?}: {difference:e}");
+                    assert!(difference <= tolerance);
+                }
+            }
+            let again = gpu.run_again(7, tokens.len(), &mut on_gpu, &mut |_, _, _| {});
+            assert_eq!(again.unwrap(), first);
         }
     }
 

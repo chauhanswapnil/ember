@@ -161,6 +161,17 @@ impl<B: Backend> KvCache<B> {
         Ok(())
     }
 
+    /// One layer's keys and values for the first `count` positions as plain numbers, for
+    /// looking inside: see [`Backend::read_cache`]. `None` for a recurrent layer, which
+    /// has none.
+    pub fn read(&self, backend: &B, layer: usize, count: usize) -> Result<Option<[Vec<f32>; 2]>> {
+        assert!(count <= self.len);
+        match &self.layers[layer] {
+            LayerCache::Attention(cache) => backend.read_cache(cache, count).map(Some),
+            LayerCache::Recurrent(_) => Ok(None),
+        }
+    }
+
     /// Makes room for `additional` positions, which must be within the limit.
     ///
     /// If it fails, the cache is still usable at its old capacity.

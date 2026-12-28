@@ -148,6 +148,14 @@ impl Backend for Cpu {
         Ok(())
     }
 
+    fn read_cache(&self, cache: &LayerCache, filled: usize) -> Result<[Vec<f32>; 2]> {
+        Ok(match &cache.storage {
+            Storage::Half(cached) => cached.unpack(cache.shape, filled),
+            Storage::Full(cached) => cached.unpack(cache.shape, filled),
+            Storage::Byte(cached) => cached.unpack(cache.shape, filled),
+        })
+    }
+
     fn attention(
         &self,
         queries: &Vec<f32>,
@@ -270,6 +278,11 @@ impl<T: Stored> Values<T> {
                 T::write(&mut to[start..][..row_len], row);
             }
         }
+    }
+
+    fn unpack(&self, shape: CacheShape, filled: usize) -> [Vec<f32>; 2] {
+        [&self.keys, &self.values]
+            .map(|rows| ops::unpack(rows, shape.capacity, filled, shape.head_dim))
     }
 
     fn attend(
