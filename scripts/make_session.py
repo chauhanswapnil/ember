@@ -79,7 +79,7 @@ def read(path, first=1, last=None):
 
 
 def search(pattern, path="."):
-    found = git("grep", "-nE", pattern, COMMIT, "--", path)
+    found = git("grep", "-nP", pattern, COMMIT, "--", path)
     return found.replace(f"{COMMIT}:", "").rstrip()
 
 

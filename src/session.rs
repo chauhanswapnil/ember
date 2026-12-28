@@ -133,6 +133,33 @@ impl<'a, B: Backend> Replay<'a, B> {
         })
     }
 
+    /// Adds a recorded reply to the cache in one go. Leaves the cache as [`Replay::reply`]
+    /// does, but says nothing about how long writing it takes.
+    pub fn append(&mut self, text: &str) -> Result<()> {
+        let tokens = self.tokenizer.encode(text);
+        self.logits = self.model.forward(&tokens, &mut self.cache, Logits::Last)?;
+        self.tokens.extend(tokens);
+        Ok(())
+    }
+
+    /// Lets the model write after the last prompt, always taking the most likely token,
+    /// until one of `stop` or until there are `limit` tokens.
+    pub fn write(&mut self, limit: usize, stop: &[u32]) -> Result<Vec<u8>> {
+        let mut text = Vec::new();
+        for _ in 0..limit {
+            let token = argmax(&self.logits) as u32;
+            if stop.contains(&token) {
+                break;
+            }
+            text.extend(self.tokenizer.decode(token).unwrap_or_default());
+            self.logits = self
+                .model
+                .forward(&[token], &mut self.cache, Logits::Last)?;
+            self.tokens.push(token);
+        }
+        Ok(text)
+    }
+
     /// What the model predicts next, after the last prompt or reply.
     pub fn logits(&self) -> &[f32] {
         &self.logits

@@ -1,0 +1,61 @@
+[
+ {
+  "user": "Next: Qwen3.5 has recurrent layers. When an agent's chat changes further back, how does Ember get back to an earlier point, and what happens if a run fails halfway?",
+  "steps": [
+   {"thinking": "The cache holds the checkpoints. Read it whole.", "text": "I'll start with the cache.", "tool": "read_file", "arguments": {"path": "src/cache.rs"}},
+   {"thinking": "truncate returns how many positions are left. Now where checkpoints are saved: read_prompt in model.rs.", "text": "Checkpoints are saved somewhere in the model code, so I'll look for the callers.", "tool": "search", "arguments": {"pattern": "\\.save\\(|PROMPT_END|CHECKPOINTS|\\.truncate\\(|has_recurrent_layers", "path": "src"}},
+   {"thinking": "Now the recurrence itself, to see what a state is made of.", "text": "Now the recurrent layer.", "tool": "read_file", "arguments": {"path": "src/delta_net.rs"}},
+   {"thinking": "The shape of the state is in backend.rs. I also want the reason for six in decisions.md.", "text": "I'll check the reasons that were written down.", "tool": "read_file", "arguments": {"path": "docs/decisions.md"}},
+   {"thinking": "Check that failure is tested.", "text": "Last, whether a failure halfway is tested.", "tool": "search", "arguments": {"pattern": "consistent|finish\\(|clear_delta_state|fn .*checkpoint", "path": "."}}
+  ],
+  "thinking": "Explain: six checkpoints, saved 8 tokens before the end of a prompt, truncate goes to the latest that fits, least useful is evicted. Failure: finish(false) sets len 0 and clears checkpoints, start clears states.",
+  "answer": "Ember keeps copies of the recurrent state and goes back to the latest one that still fits.\n\n**Going back.** A recurrent state can't be cut, because each token is mixed into it. So `read_prompt` saves a copy 8 tokens before the end of every prompt, and `KvCache::truncate` restores the longest copy that is no longer than the shared part. It returns how many positions are left, and the caller reads the rest again. At most six copies are kept. When a seventh arrives, the one whose loss leaves the smallest gap goes.\n\n**A failure halfway.** Some layers may have moved on and others not. For attention that does no harm, because positions past `len` are ignored. For recurrent layers it does, so `finish(false)` sets the length to 0 and drops all copies, and the next `start` clears the states. The next prompt is then read from the beginning: slow, but right.\n\nThe weak spot is a change near the start of the chat. If it comes before the first copy, everything is read again."
+ },
+ {
+  "user": "I want to trust our benchmark numbers. Review how `ember bench` and the perplexity command measure things, and tell me what could mislead us.",
+  "steps": [
+   {"thinking": "Read bench first.", "text": "I'll read the benchmark.", "tool": "read_file", "arguments": {"path": "src/bench.rs"}},
+   {"thinking": "Warm-up run excluded, median shown. Memory next.", "text": "Now how peak memory is read.", "tool": "read_file", "arguments": {"path": "src/memory.rs"}},
+   {"thinking": "Footprint leaves out GPU-only pages. There is a probe for that.", "text": "The comment mentions pages that only the GPU used. I'll look at the probe that finds them.", "tool": "read_file", "arguments": {"path": "scripts/memory_probe.c"}},
+   {"thinking": "Now perplexity.", "text": "Now perplexity.", "tool": "read_file", "arguments": {"path": "src/perplexity.rs"}},
+   {"thinking": "And the comparison script.", "text": "And the script that compares engines.", "tool": "read_file", "arguments": {"path": "scripts/compare.sh"}},
+   {"thinking": "Check it runs.", "text": "A quick run to see the output.", "tool": "run", "arguments": {"command": "target/release/ember bench --model models/Qwen3-0.6B-4bit --backend metal --prompt-tokens 512 --runs 3"}, "result": "512 prompt tokens, then 128 new tokens, on 10 threads\nprompt             2741.6 tokens/s  (median of 3, range 2718.3 to 2760.9)\ngeneration          155.2 tokens/s  (median of 3, range 151.7 to 156.0)\npeak resident         437 MB\npeak footprint        201 MB"}
+  ],
+  "thinking": "Points: warm-up is excluded, good; tokens are a fixed scatter; peak is of the whole process; footprint leaves out weights; perplexity drops partial window; compare: Ember medians vs others means.",
+  "answer": "The measurements are sound, with four things to keep in mind.\n\n1. **The first pass doesn't count.** `ember bench` runs once more than you ask and drops the first, because that one also reads the weights from disk. The first prompt after a start is therefore slower than the figure.\n2. **The footprint isn't all the memory.** It leaves out the mapped weights. For other engines it can also leave out memory that only the GPU used, so comparisons need `scripts/memory_probe.c`. The probe slows a program down, so never time the same run.\n3. **Perplexity ignores the tail.** Windows don't overlap, and a last window that isn't full is left out. With a long window and a short text, that can be much of the text.\n4. **The comparison mixes medians and means.** Ember reports the median of its runs and the other two engines report means. One slow run hurts them and not us.\n\nThe fourth is the only one that I'd fix, because it favours us. Do you want me to print means for Ember too?"
+ },
+ {
+  "user": "Not now, put it on the list. The release after this one is called Juniper and it has to keep the Metal limits as they are. Look at how verify decides that two outputs match, and whether the limits in the docs and the code agree.",
+  "steps": [
+   {"thinking": "The limits are in main.rs, in tolerance().", "text": "The limits live in the command-line tool.", "tool": "read_file", "arguments": {"path": "src/main.rs", "first": 1, "last": 70}},
+   {"thinking": "Now verify.rs for the rule.", "text": "Now the comparison itself.", "tool": "read_file", "arguments": {"path": "src/verify.rs"}},
+   {"thinking": "Then the docs.", "text": "And what the documentation says.", "tool": "read_file", "arguments": {"path": "docs/correctness.md"}},
+   {"thinking": "Which script runs them on a Mac.", "text": "I'll check which script runs this on a Mac.", "tool": "read_file", "arguments": {"path": "scripts/check_metal.sh"}},
+   {"thinking": "The tiny tests have their own limits.", "text": "The tiny models may have limits of their own.", "tool": "search", "arguments": {"pattern": "Tolerance|near_tie|reference: ", "path": "tests"}}
+  ],
+  "thinking": "Compare: code 5e-4, 2e-3, 5e-4; 5e-2, 1e-1, 5e-2; 3.6,3.6,0.25. Docs same. Rule: runner-up and gap within tolerance.",
+  "answer": "They agree. I compared all three rows of the table in `docs/correctness.md` with `tolerance` in `src/main.rs`, and every number is the same.\n\n**The rule.** Logits must be within a limit of the reference. Greedy output must be identical, with one exception: at the first difference, Ember may have taken the reference's runner-up if the reference's top two logits were within the near-tie limit. What follows is then not compared.\n\n**For Juniper:** nothing has to change. One check has almost no room left, though. The long prompt in 4 bits, with the 32-bit cache, is just under its limit, and nearly all of the difference is at a single position. A harmless change to a kernel could push it over. If that happens, I'd look at that position before touching the limit.\n\nMeans in `ember bench` are on the list."
+ },
+ {
+  "user": "How do we make the 4-bit files, and why did we choose groups of 32? A friend says groups of 64 would be fine and smaller.",
+  "steps": [
+   {"thinking": "Read the quantiser.", "text": "I'll read the quantiser.", "tool": "read_file", "arguments": {"path": "src/quantise.rs"}},
+   {"thinking": "Now the measurements.", "text": "Now what was measured.", "tool": "read_file", "arguments": {"path": "docs/quantisation.md"}},
+   {"thinking": "How the calibration text is made.", "text": "I'll check which calibration text we use.", "tool": "run", "arguments": {"command": "wc -c scripts/calibration.txt; head -c 300 scripts/calibration.txt"}, "result": "57310 scripts/calibration.txt\n = Valkyria Chronicles III = \n\n Senjou no Valkyria 3 : Unrecorded Chronicles ( Japanese : 戦場のヴァルキュリア3 , lit . Valkyria of the Battlefield 3 ) , commonly referred to as Valkyria Chronicles III outside Japan , is a tactical role @-@ playing video game developed by Sega and Media.Vision for the PlayStation Portable ."},
+   {"thinking": "Reading side: Affine in tensor.rs.", "text": "And how the engine reads such a file back.", "tool": "read_file", "arguments": {"path": "src/tensor.rs"}}
+  ],
+  "thinking": "32 weights + scale and bias 16-bit each = 5 bits per weight. 64: 4.5 bits. Not measured by us. Be honest.",
+  "answer": "Your friend may be right about size, but we haven't measured the quality.\n\n**How it works.** `ember quantise` runs the full model on a calibration text and notes how large each input is. Then it gives every group of weights the scale and bias with the smallest error, where an error counts more if the input is large. It tries eight ranges for each group and improves each up to four times.\n\n**Size.** Four bits per weight, plus a 16-bit scale and a 16-bit bias per group. With groups of 32 that is 5 bits per weight. With 64 it would be 4.5, so the file would be about 10% smaller.\n\n**Quality.** The docs have no measurement for 64. What they do show is that leaving out the bias, which saves about as much, makes perplexity clearly worse. Groups of 64 with a bias could land anywhere between the two.\n\nThe test is easy: change one constant, quantise again and run perplexity on the same windows. I'd do that before we change the format."
+ },
+ {
+  "user": "OK. Last one for today: where does the time go on Metal for a long prompt, and what would you try next? Read the kernels before you answer.",
+  "steps": [
+   {"thinking": "The docs have the breakdown and what was tried.", "text": "First what was already tried.", "tool": "read_file", "arguments": {"path": "docs/metal.md"}},
+   {"thinking": "Now the attention kernel for batches.", "text": "Now the kernels for prompts.", "tool": "search", "arguments": {"pattern": "^kernel void|^constant |^#define", "path": "src/kernels.metal"}},
+   {"thinking": "Read the matrix kernel, since it is the biggest share.", "text": "Matrix multiplication has the largest share, so I'll read that one.", "tool": "read_file", "arguments": {"path": "src/kernels.metal", "first": 1, "last": 330}},
+   {"thinking": "And how the Rust side dispatches it.", "text": "And how it is started from Rust.", "tool": "read_file", "arguments": {"path": "src/metal.rs", "first": 380, "last": 700}}
+  ],
+  "thinking": "Matrix multiplication is 58%. Six variants did not help. Suggest hiding the wait instead: read ahead.",
+  "answer": "Matrix multiplication takes more than half of the GPU's time on a long prompt, and attention takes most of the rest.\n\n**What I'd not do** is tune the matrix kernel again. Six variants were tried and none helped, including half precision, which we had thought was the reason for the gap.\n\n**What I'd try next** is to read less, or to read at a better moment:\n\n1. When a reply ends, Ember already knows how the next prompt starts. It can read that part while you type.\n2. Old tool output fills most of a long session. Leaving out what a newer result has replaced makes every later step cheaper, not only the prompt.\n\nBoth change when and how much we read and not how the kernels work, so the output of a given prompt stays the same. The risk is in the second: if we leave out something that was still needed, the answer gets worse. That needs a test with questions about the old parts."
+ }
+]

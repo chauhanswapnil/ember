@@ -1,0 +1,146 @@
+[
+ {
+  "after": 3,
+  "ask": "What is the path of the script that pads the header of a misaligned model file?",
+  "answer": "align\\.py",
+  "source": "scripts/align.py"
+ },
+ {
+  "after": 3,
+  "ask": "How many bytes long was the header of the Qwen3-4B file that failed to load?",
+  "answer": "102,?329",
+  "source": "102,329"
+ },
+ {
+  "after": 3,
+  "ask": "How many KiB of cache does Qwen3-4B need per token with 16-bit floats?",
+  "answer": "\\b144\\b",
+  "source": "144 KiB"
+ },
+ {
+  "after": 3,
+  "ask": "How many tests passed in total when we ran cargo test?",
+  "answer": "\\b30\\b",
+  "source": "all 30 tests pass"
+ },
+ {
+  "after": 3,
+  "ask": "In src/ops.rs, what is the name of the method that unpacks one row of 4-bit weights?",
+  "answer": "read_row",
+  "source": "read_row"
+ },
+ {
+  "after": 5,
+  "ask": "How many earlier states of the recurrent layers does Ember keep?",
+  "answer": "\\b(6|six)\\b",
+  "source": "six"
+ },
+ {
+  "after": 5,
+  "ask": "How many tokens before the end of a prompt is the recurrent state saved?",
+  "answer": "\\b(8|eight)\\b",
+  "source": "8 tokens before"
+ },
+ {
+  "after": 5,
+  "ask": "By how many positions at a time does the KV cache grow?",
+  "answer": "\\b256\\b",
+  "source": "GROWTH: usize = 256"
+ },
+ {
+  "after": 5,
+  "ask": "Which crate gives our tokeniser its Unicode character classes?",
+  "answer": "unicode-properties",
+  "source": "unicode-properties"
+ },
+ {
+  "after": 8,
+  "ask": "What peak footprint did our quick `ember bench` run print, in MB?",
+  "answer": "\\b201\\b",
+  "source": "201 MB"
+ },
+ {
+  "after": 6,
+  "ask": "Which of the four things about our benchmarks did you say you would fix, and why?",
+  "answer": "(?s)(?=.*median)(?=.*mean)",
+  "source": "The comparison mixes medians and means"
+ },
+ {
+  "after": 8,
+  "ask": "In src/bench.rs, which prime number scatters the tokens of the test prompt over the vocabulary?",
+  "answer": "7,?919",
+  "source": "7919"
+ },
+ {
+  "after": 7,
+  "ask": "What is the next release called, and what must it keep as it is?",
+  "answer": "(?s)(?=.*Juniper)(?=.*(limit|tolerance))",
+  "source": "Juniper"
+ },
+ {
+  "after": 7,
+  "ask": "What did I ask you to put on the list?",
+  "answer": "(?i)mean",
+  "source": "Do you want me to print means for Ember too"
+ },
+ {
+  "after": 9,
+  "ask": "At which prompt position, by number, is nearly all of the difference in the long 4-bit check?",
+  "answer": "\\b347\\b",
+  "source": "position, 347"
+ },
+ {
+  "after": 9,
+  "ask": "What is the near-tie limit for the 8-bit cache on Metal?",
+  "answer": "\\b0?\\.25\\b",
+  "source": "(3.6, 3.6, 0.25)"
+ },
+ {
+  "after": 8,
+  "ask": "How many bits per weight would our 4-bit files need with groups of 64, scale and bias included?",
+  "answer": "\\b4\\.5\\b",
+  "source": "With 64 it would be 4.5"
+ },
+ {
+  "after": 9,
+  "ask": "What video game is the start of our calibration text about?",
+  "answer": "(?i)valkyria",
+  "source": "Valkyria Chronicles III"
+ },
+ {
+  "after": 9,
+  "ask": "How many tokens are in one calibration window of the quantiser?",
+  "answer": "1,?024",
+  "source": "const WINDOW: usize = 1024"
+ },
+ {
+  "after": 8,
+  "ask": "What was the first problem that I asked you about today?",
+  "answer": "(?i)(align|refus|load)",
+  "source": "Ember refuses to load it"
+ },
+ {
+  "after": 9,
+  "ask": "What is still on the list for `ember bench`?",
+  "answer": "(?i)mean",
+  "source": "Means in `ember bench` are on the list"
+ },
+ {
+  "after": 9,
+  "ask": "How many variants of the matrix kernel were tried without success?",
+  "answer": "\\b(6|six)\\b",
+  "source": "Six variants"
+ },
+ {
+  "after": 9,
+  "ask": "Which check has almost no room left before its limit?",
+  "answer": "(?is)(?=.*long)(?=.*(4.bit|4 bits|32.bit))",
+  "source": "The long prompt in 4 bits"
+ },
+ {
+  "after": 9,
+  "ask": "How many ranges does the quantiser try for each group of weights?",
+  "answer": "\\b(8|eight)\\b",
+  "source": "tries eight ranges"
+ }
+]
