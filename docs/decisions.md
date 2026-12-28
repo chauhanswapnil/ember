@@ -155,7 +155,9 @@ conversation then only gets longer, which has two advantages: only the new quest
 be read, not the last reply again, and the cache still holds exactly what every earlier word
 was chosen from, so any of them can be looked into.
 
-The price is a prompt that differs a little from what the model was trained on.
+The price is a prompt that differs a little from what the model was trained on. In four
+short chats with Qwen3-4B, on the M4, the answers with and without the block were about as
+good as each other. That is too few to prove that it makes no difference.
 
 The chat keeps a 16-bit cache and stops at 8,192 tokens. That is 1.2 GB for Qwen3-4B, which
 with its weights makes 3.5 GB. It always takes the most likely token, so a reply can be
