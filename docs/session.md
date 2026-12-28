@@ -229,7 +229,8 @@ memory goes. In this order:
 4. **Reread the shortened conversation while the user is thinking.** As soon as a
    reply ends, Ember knows what the next prompt will look like without the thoughts.
    Reading it then does not save work, but it hides up to 35 seconds of waiting, and
-   the output stays exact.
+   the output stays exact. *Measured on a longer session: it works, but llama.cpp and
+   oMLX gain as much from one extra request. See [agents.md](agents.md).*
 
 Splitting text into tokens takes under 0.1% of the time and needs nothing.
 
