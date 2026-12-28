@@ -97,7 +97,7 @@ pre{overflow-x:auto;background:var(--fill);border:1px solid var(--line);border-r
 <section class="band"><div class="in"><h2>What is real here</h2><div id="how">
 <p><b>Where it looked.</b> These are the engine's own numbers. Running its attention again on what was recorded gave exactly the same output, to the last bit, for every word and layer. The page rounds them to steps of 0.4%.</p>
 <p><b>Best guess so far.</b> This is what the model would say if it stopped at that layer. The real model never stops early, so early guesses are often nonsense.</p>
-<p><b>Time.</b> Recording slows the engine, so the total comes from separate runs with nothing recorded. The split between layers comes from further runs. All are medians of <span id="passes"></span> runs.</p>
+<p><b>Time.</b> Recording slows the engine, so the total comes from separate runs with nothing recorded. The split between layers comes from further runs, in which a GPU does one operation at a time. All are medians of <span id="passes"></span> runs.</p>
 <p><b>Words.</b> The model works in tokens: words, parts of words, and hidden markers such as “start”. Thinking mode was off. Looking somewhere often does not prove that it caused the answer.</p>
 <p><b>Setup.</b> Qwen3-0.6B with 4-bit weights. <span id="setup"></span> The most likely word is always taken, so the reply is the same every time.</p>
 <p><b>What it had to read</b> is worked out from the size of the model file and the cache, not measured.</p>
