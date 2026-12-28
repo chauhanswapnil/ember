@@ -230,10 +230,13 @@ function draw(){
 function stop(){playing=false;$('play').textContent='Play'}
 function go(i,l=null){k=Math.max(0,Math.min(R.steps.length-1,i));layer=l;head=null;elapsed=0;draw()}
 // Playback follows the measured times, slowed by one factor.
+// Except for the first word of a reply in a chat, which can take long: it includes reading
+// what was new.
+const took=i=>R.time.steps[chat&&!i&&R.steps.length>1?1:i];
 function tick(now){if(!playing)return;elapsed+=(now-last)/1e3/+$('speed').value;last=now;
- let moved=k;while(elapsed>=R.time.steps[moved]){if(moved===R.steps.length-1){stop();layer=null;elapsed=0;return draw()}if(chat&&!R.steps[moved+1].layers){elapsed=R.time.steps[moved];break}elapsed-=R.time.steps[moved++]}
+ let moved=k;while(elapsed>=took(moved)){if(moved===R.steps.length-1){stop();layer=null;elapsed=0;return draw()}if(chat&&!R.steps[moved+1].layers){elapsed=took(moved);break}elapsed-=took(moved++)}
  const p=R.time.parts?.[moved];let l=0;
- if(p){let left=elapsed/R.time.steps[moved]*p.reduce((a,x)=>a+x,0);while(l<R.layers-1&&left>=p[2*l]+p[2*l+1]){left-=p[2*l]+p[2*l+1];l++}}
+ if(p){let left=elapsed/took(moved)*p.reduce((a,x)=>a+x,0);while(l<R.layers-1&&left>=p[2*l]+p[2*l+1]){left-=p[2*l]+p[2*l+1];l++}}
  const next=!p||+$('speed').value===1?null:l;
  if(moved!==k||next!==layer){k=moved;layer=next;draw()}
  requestAnimationFrame(tick)}
