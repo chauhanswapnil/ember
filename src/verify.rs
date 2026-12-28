@@ -243,7 +243,7 @@ impl Reference {
 
         // With the cache off: the whole sequence in one pass. No token sees
         // later ones, so this gives the logits for every step at once.
-        cache.truncate(0);
+        cache.truncate(model.backend(), 0)?;
         let uncached =
             model.forward_in_batches(&sequence, sequence.len(), &mut cache, Logits::All)?;
         let first_step = (prompt.len() - 1) * vocab_size;

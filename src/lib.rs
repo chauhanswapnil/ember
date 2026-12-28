@@ -8,6 +8,7 @@ pub mod bench;
 pub mod cache;
 pub mod config;
 pub mod cpu;
+mod delta_net;
 pub mod error;
 pub mod memory;
 #[cfg(target_os = "macos")]

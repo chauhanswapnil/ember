@@ -101,6 +101,32 @@ Measured on 4 cores of x86-64 Linux, with Qwen3-0.6B in 4 bits and a 16-bit cach
 The peak while growing was the size of the new cache, with nothing on top. For the M4,
 see [session.md](session.md#the-whole-session-qwen3-06b).
 
+## Recurrent layers keep six earlier states
+
+Three in four layers of Qwen3.5 have a state of fixed size instead of a cache that grows.
+It can't be cut back: once a token has been mixed in, nothing takes it out. But an agent's
+next prompt often changes the end of the conversation, and without an earlier state to
+return to, all of it would have to be read again.
+
+So a copy of the states is kept from 8 tokens before the end of each prompt, because a chat
+template may rewrite its last few tokens. Cutting the cache back goes to the latest copy
+that still fits. There are at most six. When there is no room, the one goes whose loss
+leaves the smallest gap, which keeps them spread over the whole conversation.
+
+Calculated, not measured, for the recorded session of 32 turns, where a cache that can be
+cut back anywhere has to read 57,435 tokens:
+
+| Copies | Tokens to read | Memory, Qwen3.5-4B |
+| --- | --- | --- |
+| 0 | 101,858 | 0 MB |
+| 2 | 77,747 | 106 MB |
+| 3 | 63,909 | 159 MB |
+| 4 | 58,285 | 212 MB |
+| **6** | **57,467** | **318 MB** |
+| 8 | 57,467 | 424 MB |
+
+Dropping the oldest copy instead would need eight to do as well: with six it reads 86,902.
+
 ## One hand-vectorised loop
 
 The multiply loop in `ops.rs` uses the vector types in `simd.rs`. As a plain loop,

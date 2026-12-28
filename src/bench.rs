@@ -41,7 +41,7 @@ pub fn run<B: Backend>(model: &Model<B>, options: &Options) -> Result<Measuremen
     let mut prompt_speeds = Vec::new();
     let mut generation_speeds = Vec::new();
     for run in 0..=runs {
-        cache.truncate(0);
+        cache.truncate(model.backend(), 0)?;
         let start = Instant::now();
         let mut logits = model.forward(&prompt, &mut cache, Logits::Last)?;
         let prompt_time = start.elapsed();

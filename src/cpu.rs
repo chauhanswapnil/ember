@@ -1,6 +1,6 @@
 //! The CPU backend: the reference for every other one.
 
-use crate::backend::{Backend, CacheShape, Precision};
+use crate::backend::{Backend, CacheShape, DeltaShape, DeltaWeights, Precision};
 use crate::error::{Error, Result};
 use crate::ops::{self, KeysValues, Stored};
 use crate::tensor::{F16, Matrix};
@@ -10,6 +10,15 @@ pub struct Cpu;
 pub struct LayerCache {
     shape: CacheShape,
     storage: Storage,
+}
+
+/// What a recurrent layer remembers.
+pub struct DeltaState {
+    shape: DeltaShape,
+    /// `[value_head][key_dim][value_dim]`
+    memory: Vec<f32>,
+    /// Queries, keys and values of the last tokens, for the convolution.
+    history: Vec<f32>,
 }
 
 enum Storage {
@@ -34,6 +43,8 @@ impl Backend for Cpu {
     type Matrix = Matrix;
     type Vector = Vec<f32>;
     type LayerCache = LayerCache;
+    type DeltaWeights = DeltaWeights;
+    type DeltaState = DeltaState;
 
     fn matrix(&self, matrix: Matrix) -> Result<Matrix> {
         Ok(matrix)
@@ -114,9 +125,10 @@ impl Backend for Cpu {
         weight: &Vec<f32>,
         eps: f32,
         rotation: &Vec<f32>,
+        rotary_dim: usize,
     ) -> Result<Vec<f32>> {
         ops::rms_norm(&mut x, weight, eps);
-        ops::rotate(&mut x, rotation, weight.len());
+        ops::rotate(&mut x, rotation, rotary_dim, weight.len());
         Ok(x)
     }
 
@@ -154,6 +166,65 @@ impl Backend for Cpu {
     fn silu_gate(&self, mut gate: Vec<f32>, up: &Vec<f32>) -> Result<Vec<f32>> {
         ops::silu_gate(&mut gate, up);
         Ok(gate)
+    }
+
+    fn sigmoid_gate(&self, mut x: Vec<f32>, gate: &Vec<f32>) -> Result<Vec<f32>> {
+        ops::sigmoid_gate(&mut x, gate);
+        Ok(x)
+    }
+
+    fn split(&self, x: &Vec<f32>, dim: usize) -> Result<[Vec<f32>; 2]> {
+        let take = |first: usize| {
+            let parts = x.chunks_exact(dim).skip(first).step_by(2);
+            parts.flatten().copied().collect()
+        };
+        Ok([take(0), take(1)])
+    }
+
+    fn delta_weights(&self, weights: DeltaWeights) -> Result<DeltaWeights> {
+        Ok(weights)
+    }
+
+    fn delta_state(&self, shape: DeltaShape) -> Result<DeltaState> {
+        Ok(DeltaState {
+            shape,
+            memory: vec![0.0; shape.memory()],
+            history: vec![0.0; shape.history()],
+        })
+    }
+
+    fn new_delta_state(&self, like: &DeltaState) -> Result<DeltaState> {
+        self.delta_state(like.shape)
+    }
+
+    fn copy_delta_state(&self, from: &DeltaState, to: &mut DeltaState) -> Result<()> {
+        to.memory.copy_from_slice(&from.memory);
+        to.history.copy_from_slice(&from.history);
+        Ok(())
+    }
+
+    fn clear_delta_state(&self, state: &mut DeltaState) -> Result<()> {
+        state.memory.fill(0.0);
+        state.history.fill(0.0);
+        Ok(())
+    }
+
+    fn delta_rule(
+        &self,
+        mixed: &Vec<f32>,
+        write: &Vec<f32>,
+        decay: &Vec<f32>,
+        weights: &DeltaWeights,
+        state: &mut DeltaState,
+    ) -> Result<Vec<f32>> {
+        let mixed = ops::convolve(mixed, weights, &mut state.history);
+        Ok(ops::delta_rule(
+            mixed,
+            write,
+            decay,
+            weights,
+            &mut state.memory,
+        ))
     }
 
     fn add(&self, mut x: Vec<f32>, y: &Vec<f32>) -> Result<Vec<f32>> {

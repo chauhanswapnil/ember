@@ -20,6 +20,7 @@ import transformers
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.models.qwen3 import modeling_qwen3
+from transformers.models.qwen3_5 import modeling_qwen3_5
 
 
 def load(model, dtype):
@@ -70,6 +71,33 @@ def use_double_precision():
     modeling_qwen3.Qwen3RMSNorm.forward = norm
     modeling_qwen3.Qwen3RotaryEmbedding.forward = rotary
     modeling_qwen3.eager_attention_forward = attention
+    use_double_precision_in_qwen3_5()
+
+
+def use_double_precision_in_qwen3_5():
+    """The same for Qwen3.5, which casts in many more places."""
+    to_32_bit = torch.Tensor.float
+
+    class Double:
+        """Stands for the torch module, but has no 32-bit type."""
+
+        def __getattr__(self, name):
+            return torch.float64 if name in ("float", "float32") else getattr(torch, name)
+
+    def rotary(self, x, position_ids):
+        # Text has the same position in all three of the model's dimensions.
+        position_ids = position_ids if position_ids.ndim == 2 else position_ids[0]
+        rope = self.config.rope_parameters
+        dim = int(self.config.head_dim * rope["partial_rotary_factor"])
+        steps = torch.arange(0, dim, 2, dtype=torch.float32) / dim
+        inv_freq = 1.0 / rope["rope_theta"] ** steps
+        angles = position_ids[..., None].double() * inv_freq.double()
+        angles = torch.cat((angles, angles), dim=-1)
+        return angles.cos(), angles.sin()
+
+    modeling_qwen3_5.Qwen3_5TextRotaryEmbedding.forward = rotary
+    modeling_qwen3_5.torch = Double()
+    torch.Tensor.float = lambda x: x if x.dtype == torch.float64 else to_32_bit(x)
 
 
 @torch.inference_mode()

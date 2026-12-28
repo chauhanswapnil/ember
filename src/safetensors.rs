@@ -101,10 +101,24 @@ impl SafeTensors {
         }
     }
 
-    /// A 1-D tensor of either 16-bit type, widened to f32.
+    /// A 1-D tensor of any float type, widened to f32.
     pub fn vector(&self, name: &str, len: usize) -> Result<Vec<f32>> {
-        let values = self.halves(name, &[len])?;
-        Ok((0..len).map(|i| values.get(i)).collect())
+        self.floats(name, &[len])
+    }
+
+    /// The values of a tensor of any shape and float type, widened to f32.
+    pub fn floats(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
+        if let Some(Dtype::F32) = self.entries.get(name).map(|e| e.dtype) {
+            let values: Mapped<f32> = self.mapped(name, Dtype::F32, shape)?;
+            return Ok(values.values().to_vec());
+        }
+        let values = self.halves(name, shape)?;
+        Ok((0..shape.iter().product()).map(|i| values.get(i)).collect())
+    }
+
+    /// The shape of a tensor, if there is one with this name.
+    pub fn shape(&self, name: &str) -> Option<&[usize]> {
+        self.entries.get(name).map(|e| e.shape.as_slice())
     }
 
     /// A 2-D f32 tensor with a given number of columns, as `(rows, values)`.

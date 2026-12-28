@@ -23,7 +23,7 @@ use objc2_metal::{
     MTLDevice, MTLFunctionConstantValues, MTLLibrary, MTLResourceOptions, MTLSize,
 };
 
-use crate::backend::{Backend, CacheShape, Precision};
+use crate::backend::{Backend, CacheShape, DeltaShape, DeltaWeights, Precision};
 use crate::error::{Error, Result, bail};
 use crate::tensor::{self, Halves, Weights};
 
@@ -41,11 +41,15 @@ const ROW_MULTIPLE: usize = 16;
 
 /// SIMD-groups in a threadgroup of `attend_one`, times the heads that it computes.
 /// More are faster. With 128 values per head these take 28 KB of threadgroup
-/// memory, and the limit is 32 KB.
+/// memory, and the limit is 32 KB. Larger heads have to do with fewer.
 const ATTENTION_SIMDGROUPS: usize = 56;
 
-/// SIMD-groups in a threadgroup of `attend_batch`. Each pair computes 8 tokens.
+/// SIMD-groups in a threadgroup of `attend_batch`. Each team of 2, or of 4 for more than
+/// 128 values per head, computes 8 tokens.
 const BATCH_SIMDGROUPS: usize = 8;
+
+/// SIMD-groups in a threadgroup of `delta_rule`. Each computes one number per token.
+const DELTA_SIMDGROUPS: usize = 8;
 
 /// Metal allows 1,024 threads in a threadgroup.
 const MAX_SIMDGROUPS: usize = 32;
@@ -149,6 +153,21 @@ pub struct LayerCache {
     precision: Precision,
 }
 
+pub struct DeltaMatrices {
+    shape: DeltaShape,
+    convolution: Buffer,
+    /// A rate and a bias for each value head.
+    decay: Buffer,
+}
+
+pub struct DeltaState {
+    shape: DeltaShape,
+    /// `[value_head][value_dim][key_dim]`
+    memory: Buffer,
+    /// Queries, keys and values of the last tokens, for the convolution.
+    history: Buffer,
+}
+
 /// A buffer that can be extended without moving. It covers the start of memory
 /// that is reserved for the cache's limit, whose later pages take no space until
 /// the buffer reaches them.
@@ -171,6 +190,23 @@ struct MatrixSize {
 struct NormParams {
     dim: u32,
     eps: f32,
+}
+
+#[repr(C)]
+struct HeadParams {
+    dim: u32,
+    rotary_dim: u32,
+    eps: f32,
+}
+
+#[repr(C)]
+struct DeltaParams {
+    key_heads: u32,
+    key_dim: u32,
+    value_heads: u32,
+    value_dim: u32,
+    window: u32,
+    tokens: u32,
 }
 
 #[repr(C)]
@@ -232,7 +268,14 @@ impl Metal {
             work: RefCell::default(),
             profile,
         };
-        for name in ["add", "silu_gate", "rms_norm", "prepare_heads"] {
+        for name in [
+            "add",
+            "silu_gate",
+            "sigmoid_gate",
+            "split",
+            "rms_norm",
+            "prepare_heads",
+        ] {
             metal.prepare(name.into())?;
         }
         Ok(metal)
@@ -535,20 +578,40 @@ fn write(buffer: &Buffer, values: &[f32]) {
 
 /// What stores new keys and values, and what attends with one token and with many.
 fn attention_kernels(head_dim: usize, precision: Precision) -> [Kernel; 3] {
-    let [store, one, batch] = match precision {
-        Precision::Half => ["store_cache_half", "attend_one_half", "attend_batch_half"],
-        Precision::Full => [
-            "store_cache_float",
-            "attend_one_float",
-            "attend_batch_float",
-        ],
-        Precision::Byte => ["store_cache_byte", "attend_one_byte", "attend_batch_byte"],
+    let store = match precision {
+        Precision::Half => "store_cache_half",
+        Precision::Full => "store_cache_float",
+        Precision::Byte => "store_cache_byte",
+    };
+    let [one, batch] = match (precision, is_wide(head_dim)) {
+        (Precision::Half, false) => ["attend_one_half", "attend_batch_half"],
+        (Precision::Full, false) => ["attend_one_float", "attend_batch_float"],
+        (Precision::Byte, false) => ["attend_one_byte", "attend_batch_byte"],
+        (Precision::Half, true) => ["attend_one_half_wide", "attend_batch_half_wide"],
+        (Precision::Full, true) => ["attend_one_float_wide", "attend_batch_float_wide"],
+        (Precision::Byte, true) => ["attend_one_byte_wide", "attend_batch_byte_wide"],
     };
     let batch = Kernel {
         name: batch,
         head_dim: Some(head_dim),
     };
     [store.into(), one.into(), batch]
+}
+
+/// Whether heads are so large that their work is divided differently.
+fn is_wide(head_dim: usize) -> bool {
+    head_dim > 128
+}
+
+fn delta_params(shape: DeltaShape, tokens: usize) -> DeltaParams {
+    DeltaParams {
+        key_heads: shape.key_heads as u32,
+        key_dim: shape.key_dim as u32,
+        value_heads: shape.value_heads as u32,
+        value_dim: shape.value_dim as u32,
+        window: shape.window as u32,
+        tokens: tokens as u32,
+    }
 }
 
 fn attention_params(
@@ -632,6 +695,8 @@ impl Backend for Metal {
     type Matrix = Matrix;
     type Vector = Vector;
     type LayerCache = LayerCache;
+    type DeltaWeights = DeltaMatrices;
+    type DeltaState = DeltaState;
 
     fn matrix(&self, matrix: tensor::Matrix) -> Result<Matrix> {
         let (rows, cols) = (matrix.rows(), matrix.cols());
@@ -700,9 +765,9 @@ impl Backend for Metal {
         limit: usize,
         precision: Precision,
     ) -> Result<LayerCache> {
-        if shape.head_dim > 128 {
+        if shape.head_dim > 256 {
             bail!(
-                "the Metal backend supports up to 128 values per head, not {}",
+                "the Metal backend supports up to 256 values per head, not {}",
                 shape.head_dim
             );
         }
@@ -821,7 +886,7 @@ impl Backend for Metal {
     }
 
     fn rms_norm(&self, x: &Tensor, weight: &Vector, eps: f32) -> Result<Tensor> {
-        assert_eq!(x.cols, weight.len);
+        assert!(x.cols.is_multiple_of(weight.len));
         let out = self.new_tensor(x.rows, x.cols)?;
         self.record(Dispatch {
             kernel: "rms_norm".into(),
@@ -835,7 +900,7 @@ impl Backend for Metal {
                 (&out.buffer, out.offset),
             ],
             scratch: &[],
-            grid: Grid::Groups([x.rows, 1, 1], 1),
+            grid: Grid::Groups([x.rows * x.cols / weight.len, 1, 1], 1),
         })?;
         Ok(out)
     }
@@ -846,12 +911,17 @@ impl Backend for Metal {
         weight: &Vector,
         eps: f32,
         rotation: &Tensor,
+        rotary_dim: usize,
     ) -> Result<Tensor> {
-        assert_eq!((rotation.rows, rotation.cols), (x.rows, weight.len));
+        if !rotary_dim.is_multiple_of(8) {
+            bail!("the Metal backend rotates a multiple of 8 values, not {rotary_dim}");
+        }
+        assert_eq!((rotation.rows, rotation.cols), (x.rows, rotary_dim));
         self.record(Dispatch {
             kernel: "prepare_heads".into(),
-            params: Some(&NormParams {
+            params: Some(&HeadParams {
                 dim: weight.len as u32,
+                rotary_dim: rotary_dim as u32,
                 eps,
             }),
             buffers: &[
@@ -920,40 +990,40 @@ impl Backend for Metal {
         let [_, one, batch] = attention_kernels(head_dim, cache.precision);
 
         let out = self.new_tensor(tokens, queries.cols)?;
-        let head_bytes = head_dim * size_of::<f32>();
-        let (kernel, scratch, grid) = if tokens == 1 {
-            let sharing = heads / kv_heads;
-            let simdgroups = (ATTENTION_SIMDGROUPS / sharing).min(MAX_SIMDGROUPS);
-            let scratch = [
-                simdgroups * sharing * head_bytes,
-                simdgroups * size_of::<[[f32; 4]; 2]>(),
-            ];
-            (one, scratch, Grid::Groups([kv_heads, 1, 1], simdgroups))
-        } else {
-            // 32 keys or values. For each SIMD-group, the scores of 8 tokens, and for
-            // each pair of them an 8x8 matrix.
-            let number = match cache.precision {
-                Precision::Full => size_of::<f32>(),
-                Precision::Half | Precision::Byte => size_of::<u16>(),
-            };
-            let scratch = [
-                32 * head_dim * number,
-                (BATCH_SIMDGROUPS * 8 * 32 + BATCH_SIMDGROUPS / 2 * 64) * size_of::<f32>(),
-            ];
-            let groups = [heads, tokens.div_ceil(BATCH_SIMDGROUPS / 2 * 8), 1];
-            (batch, scratch, Grid::Groups(groups, BATCH_SIMDGROUPS))
+        if tokens > 1 && is_wide(head_dim) && cache.precision == Precision::Full {
+            // 32 keys of this size would fill all of the threadgroup memory. This cache
+            // is only for checking, so it may be slow.
+            for token in 0..tokens {
+                let offset = token * queries.cols * size_of::<f32>();
+                let from = (&queries.buffer, queries.offset + offset);
+                let to = (&out.buffer, out.offset + offset);
+                self.attend_one(one, from, to, heads, cache, first_position + token)?;
+            }
+            return Ok(out);
+        }
+        let from = (&queries.buffer, queries.offset);
+        let to = (&out.buffer, out.offset);
+        if tokens == 1 {
+            self.attend_one(one, from, to, heads, cache, first_position)?;
+            return Ok(out);
+        }
+        // 32 keys or values. For each SIMD-group, the scores of 8 tokens, and for each
+        // team of them an 8x8 matrix.
+        let number = match cache.precision {
+            Precision::Full => size_of::<f32>(),
+            Precision::Half | Precision::Byte => size_of::<u16>(),
         };
+        let teams = BATCH_SIMDGROUPS / if is_wide(head_dim) { 4 } else { 2 };
+        let scratch = [
+            32 * head_dim * number,
+            (BATCH_SIMDGROUPS * 8 * 32 + teams * 64) * size_of::<f32>(),
+        ];
         self.record(Dispatch {
-            kernel,
+            kernel: batch,
             params: Some(&attention_params(cache, heads, first_position, tokens)),
-            buffers: &[
-                (&queries.buffer, queries.offset),
-                (&cache.keys.buffer, 0),
-                (&cache.values.buffer, 0),
-                (&out.buffer, out.offset),
-            ],
+            buffers: &[from, (&cache.keys.buffer, 0), (&cache.values.buffer, 0), to],
             scratch: &scratch,
-            grid,
+            grid: Grid::Groups([heads, tokens.div_ceil(teams * 8), 1], BATCH_SIMDGROUPS),
         })?;
         Ok(out)
     }
@@ -962,12 +1032,206 @@ impl Backend for Metal {
         self.elementwise("silu_gate", gate, up)
     }
 
+    fn sigmoid_gate(&self, x: Tensor, gate: &Tensor) -> Result<Tensor> {
+        self.elementwise("sigmoid_gate", x, gate)
+    }
+
+    fn split(&self, x: &Tensor, dim: usize) -> Result<[Tensor; 2]> {
+        assert!(x.cols.is_multiple_of(2 * dim) && dim.is_multiple_of(4));
+        let first = self.new_tensor(x.rows, x.cols / 2)?;
+        let second = self.new_tensor(x.rows, x.cols / 2)?;
+        self.record(Dispatch {
+            kernel: "split".into(),
+            params: Some(&(dim as u32)),
+            buffers: &[
+                (&x.buffer, x.offset),
+                (&first.buffer, first.offset),
+                (&second.buffer, second.offset),
+            ],
+            scratch: &[],
+            grid: Grid::Threads([x.rows * x.cols / 8, 1, 1]),
+        })?;
+        Ok([first, second])
+    }
+
+    fn delta_weights(&self, weights: DeltaWeights) -> Result<DeltaMatrices> {
+        let shape = weights.shape;
+        if shape.key_dim > 128 || !shape.key_dim.is_multiple_of(4) {
+            bail!(
+                "the Metal backend needs a multiple of 4 and up to 128 values per recurrent \
+                 key, not {}",
+                shape.key_dim
+            );
+        }
+        if !shape.mixed().is_multiple_of(4) {
+            bail!("the Metal backend needs recurrent layers with a multiple of 4 values");
+        }
+        for name in [
+            "delta_convolve",
+            "delta_history",
+            "delta_normalise",
+            "delta_factors",
+            "delta_rule",
+        ] {
+            self.prepare(name.into())?;
+        }
+        let decay = weights.decay_rate.iter().zip(&weights.decay_bias);
+        let decay: Vec<f32> = decay.flat_map(|(rate, bias)| [*rate, *bias]).collect();
+        Ok(DeltaMatrices {
+            shape,
+            convolution: self.buffer_with(&weights.convolution)?,
+            decay: self.buffer_with(&decay)?,
+        })
+    }
+
+    fn delta_state(&self, shape: DeltaShape) -> Result<DeltaState> {
+        // Writing the zeroes also makes macOS count the memory: see `touch`.
+        Ok(DeltaState {
+            shape,
+            memory: self.buffer_with(&vec![0.0; shape.memory()])?,
+            history: self.buffer_with(&vec![0.0; shape.history()])?,
+        })
+    }
+
+    fn new_delta_state(&self, like: &DeltaState) -> Result<DeltaState> {
+        self.delta_state(like.shape)
+    }
+
+    fn copy_delta_state(&self, from: &DeltaState, to: &mut DeltaState) -> Result<()> {
+        autoreleasepool(|_| self.work.borrow_mut().finish())?;
+        for (from, to) in [(&from.memory, &to.memory), (&from.history, &to.history)] {
+            assert_eq!(from.length(), to.length());
+            // SAFETY: both buffers are in shared memory and have this length, they are
+            // different ones because `to` is borrowed mutably, and the GPU is idle.
+            unsafe {
+                let start = from.contents().cast::<u8>().as_ptr();
+                let end = to.contents().cast::<u8>().as_ptr();
+                std::ptr::copy_nonoverlapping(start, end, from.length());
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_delta_state(&self, state: &mut DeltaState) -> Result<()> {
+        // What is still running may have failed, which is why the state is cleared.
+        let _ = autoreleasepool(|_| self.work.borrow_mut().finish());
+        for buffer in [&state.memory, &state.history] {
+            // SAFETY: the buffer is in shared memory and has this length, and the GPU
+            // is idle.
+            unsafe {
+                let start = buffer.contents().cast::<u8>().as_ptr();
+                std::ptr::write_bytes(start, 0, buffer.length());
+            }
+        }
+        Ok(())
+    }
+
+    fn delta_rule(
+        &self,
+        mixed: &Tensor,
+        write: &Tensor,
+        decay: &Tensor,
+        weights: &DeltaMatrices,
+        state: &mut DeltaState,
+    ) -> Result<Tensor> {
+        let shape = weights.shape;
+        let tokens = mixed.rows;
+        assert_eq!(mixed.cols, shape.mixed());
+        for x in [write, decay] {
+            assert_eq!((x.rows, x.cols), (tokens, shape.value_heads));
+        }
+        let params = delta_params(shape, tokens);
+        let record = |name: &'static str, buffers: &[(&Buffer, usize)], grid| {
+            self.record(Dispatch {
+                kernel: name.into(),
+                params: Some(&params),
+                buffers,
+                scratch: &[],
+                grid,
+            })
+        };
+        let from = (&mixed.buffer, mixed.offset);
+        let history = (&state.history, 0);
+        let blended = self.new_tensor(tokens, mixed.cols)?;
+        let to = (&blended.buffer, blended.offset);
+        record(
+            "delta_convolve",
+            &[from, history, (&weights.convolution, 0), to],
+            Grid::Threads([mixed.cols / 4, tokens, 1]),
+        )?;
+        record(
+            "delta_history",
+            &[from, history],
+            Grid::Threads([mixed.cols / 4, 1, 1]),
+        )?;
+        record(
+            "delta_normalise",
+            &[to],
+            Grid::Groups([2 * shape.key_heads, tokens, 1], 1),
+        )?;
+        let factors = self.new_tensor(tokens, 2 * shape.value_heads)?;
+        let factors = (&factors.buffer, factors.offset);
+        record(
+            "delta_factors",
+            &[
+                (&write.buffer, write.offset),
+                (&decay.buffer, decay.offset),
+                (&weights.decay, 0),
+                factors,
+            ],
+            Grid::Threads([shape.value_heads, tokens, 1]),
+        )?;
+        let out = self.new_tensor(tokens, shape.values())?;
+        record(
+            "delta_rule",
+            &[to, factors, (&state.memory, 0), (&out.buffer, out.offset)],
+            Grid::Groups(
+                [
+                    shape.value_dim.div_ceil(DELTA_SIMDGROUPS),
+                    shape.value_heads,
+                    1,
+                ],
+                DELTA_SIMDGROUPS,
+            ),
+        )?;
+        Ok(out)
+    }
+
     fn add(&self, x: Tensor, y: &Tensor) -> Result<Tensor> {
         self.elementwise("add", x, y)
     }
 }
 
 impl Metal {
+    /// Attends with the token at `position`. `from` and `to` are its queries and where
+    /// the result goes.
+    fn attend_one(
+        &self,
+        kernel: Kernel,
+        from: (&Buffer, usize),
+        to: (&Buffer, usize),
+        heads: usize,
+        cache: &LayerCache,
+        position: usize,
+    ) -> Result<()> {
+        let CacheShape {
+            kv_heads, head_dim, ..
+        } = cache.shape;
+        let sharing = heads / kv_heads;
+        let most = ATTENTION_SIMDGROUPS * 128 / head_dim.max(128);
+        let simdgroups = (most / sharing).min(MAX_SIMDGROUPS);
+        self.record(Dispatch {
+            kernel,
+            params: Some(&attention_params(cache, heads, position, 1)),
+            buffers: &[from, (&cache.keys.buffer, 0), (&cache.values.buffer, 0), to],
+            scratch: &[
+                simdgroups * sharing * head_dim * size_of::<f32>(),
+                simdgroups * size_of::<[[f32; 4]; 2]>(),
+            ],
+            grid: Grid::Groups([kv_heads, 1, 1], simdgroups),
+        })
+    }
+
     /// Runs a kernel on each pair of values and returns the result in a new
     /// tensor: `x` may be one that the CPU wrote.
     fn elementwise(&self, kernel: &'static str, x: Tensor, y: &Tensor) -> Result<Tensor> {
