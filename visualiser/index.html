@@ -17,7 +17,7 @@ header{background:var(--band);color:var(--onband);padding-block:20px}
 header .in{display:flex;flex-wrap:wrap;gap:6px 32px;align-items:end;justify-content:space-between}
 header p{max-width:52ch;font-weight:500}
 small,.s{font-size:14px;color:var(--soft)}
-button,select{font:inherit;color:inherit;background:var(--fill);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
+a{color:var(--think)}button,select{font:inherit;color:inherit;background:var(--fill);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
 button:hover{border-color:var(--ink)}:focus-visible{outline:3px solid var(--think);outline-offset:2px}
 [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 #ask{display:flex;flex-wrap:wrap;gap:8px;padding-block:14px 6px}#ask input{flex:1 1 240px;font:inherit;font-size:17px;min-height:48px;padding:0 14px;color:inherit;background:var(--bg);border:2px solid var(--ink);border-radius:8px}
@@ -98,8 +98,12 @@ pre{overflow-x:auto;background:var(--fill);border:1px solid var(--line);border-r
 <div id="d-read"><h2>What it had to read</h2><p class="big" id="mb"></p><p class="s" id="mbs"></p><div id="cells" aria-hidden="true"></div><p class="s" id="cs"></p></div>
 </div></section>
 <section class="band" id="fork"><div class="in"><h2 id="ft"></h2><p id="fp" style="margin-top:10px"></p><div class="two" id="two"></div></div></section>
-<section class="band" id="own"><div class="in"><h2>Ask it your own question</h2><p style="margin-top:10px">This page replays one recorded reply. With Ember on your own Mac, the same page has a question box, and the words appear as the model makes them. Nothing you type leaves your computer. In Ember's folder, run:</p>
-<pre><code id="cmd">cargo run --release --example trace -- serve metal models/Qwen3-0.6B-4bit</code></pre><button id="copy">Copy command</button></div></section>
+<section class="band" id="own"><div class="in"><h2>Ask it your own question</h2><p style="margin-top:10px">This page replays one recorded reply. With Ember on your own Mac, the same page has a question box, and the words appear as the model makes them. Nothing you type leaves your computer. You need <a href="https://www.rust-lang.org/tools/install">Rust</a> and about 2 GB of disk space. The first time takes a few minutes.</p>
+<pre><code id="cmd">git clone https://github.com/chauhanswapnil/ember
+cd ember
+scripts/download_model.sh
+cargo run --release -- quantise --model models/Qwen3-0.6B --calibration scripts/calibration.txt --out models/Qwen3-0.6B-4bit
+cargo run --release --example trace -- serve metal models/Qwen3-0.6B-4bit</code></pre><p class="s" style="margin-bottom:14px">Then open http://localhost:8091. <a href="https://github.com/chauhanswapnil/ember">Ember's code is on GitHub.</a></p><button id="copy">Copy commands</button></div></section>
 <section class="band" id="d-how"><div class="in"><h2>What is real here</h2><div id="how">
 <p><b>Where it looked.</b> These are the engine's own numbers. Running its attention again on what was recorded gave exactly the same output, to the last bit, for every word and layer. The page rounds them to steps of 0.4%.</p>
 <p><b>Best guess so far.</b> This is what the model would say if it stopped at that layer. The real model never stops early, so early guesses are often nonsense.</p>
